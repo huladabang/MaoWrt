@@ -67,6 +67,8 @@ CONFIG_GOLANG_BUILD_CACHE_DIR="${WORKDIR}/.gocache"
 EOF
 if [ -x /usr/local/go/bin/go ]; then
   echo 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/usr/local/go"' >> .config
+elif command -v go >/dev/null 2>&1; then
+  echo "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$(go env GOROOT)\"" >> .config
 fi
 
 make defconfig

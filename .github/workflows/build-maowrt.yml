@@ -199,13 +199,20 @@ jobs:
 
       - name: Compile MaoWrt & run CI compliance/size gate (${{ matrix.device.slug }})
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKDIR: /workdir
           DL_CACHE_DIR: /workdir/dl-cache
           CCACHE_DIR: /workdir/.ccache
           GOPROXY: https://proxy.golang.org,direct
         run: |
-          chmod +x scripts/build.sh scripts/verify_build.py
+          chmod +x scripts/build.sh scripts/verify_build.py scripts/build_x1pro_migrate.sh
           ./scripts/build.sh "${{ matrix.device.slug }}"
+          if [ "${{ matrix.device.slug }}" = "oray-x1pro" ] && ! gh release view uboot-oray-x1pro-sp1 --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'oray_x1pro-migrate-uboot.bin'; then
+            echo "[X1PRO-MIGRATE] Building companion oray_x1pro-migrate-uboot.bin on warm source tree..."
+            ./scripts/build_x1pro_migrate.sh
+            cp -f output/oray-x1pro-migrate/oray_x1pro-migrate-uboot.bin output/oray-x1pro/oray_x1pro-migrate-uboot.bin
+            cat output/oray-x1pro-migrate/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          fi
           ccache -s || true
           cat "output/${{ matrix.device.slug }}/REPORT.md" >> "$GITHUB_STEP_SUMMARY"
 
@@ -276,6 +283,13 @@ jobs:
 
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           cat release-assets/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$PUBLISH_RELEASE" = "true" ] && [ -f output/oray-x1pro/oray_x1pro-migrate-uboot.bin ]; then
+            if gh release view uboot-oray-x1pro-sp1 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "[X1PRO-MIGRATE] Attaching oray_x1pro-migrate-uboot.bin to uboot-oray-x1pro-sp1 Release..."
+              gh release upload uboot-oray-x1pro-sp1 output/oray-x1pro/oray_x1pro-migrate-uboot.bin --clobber --repo "${{ github.repository }}"
+            fi
+          fi
 
       - name: Upload packaged release bundle as workflow artifact
         uses: actions/upload-artifact@v4
