@@ -54,24 +54,64 @@ def main() -> int:
             blk = blk.replace(r, "")
         return text[:idx] + blk + text[end:]
 
-    for d in ["cudy_tr3000-v1-ubootmod", "cudy_tr3000-v1", "netcore_n60-pro", "netcore_n30-pro"]:
-        txt = clean_block(
-            txt,
-            d,
-            [
-                "kmod-mt7915e ",
-                "kmod-mt7981-firmware ",
-                "kmod-mt7986-firmware ",
-                "mt7981-wo-firmware ",
-                "mt7986-wo-firmware ",
-            ],
-        )
+    # Strip conflicting open-source mt76 packages across all MaoWrt 237-2410-6.6 target profiles
+    mt76_conflict_pkgs = [
+        "kmod-mt7915e ",
+        "kmod-mt7915e",
+        "kmod-mt7981-firmware ",
+        "kmod-mt7981-firmware",
+        "kmod-mt7986-firmware ",
+        "kmod-mt7986-firmware",
+        "mt7981-wo-firmware ",
+        "mt7981-wo-firmware",
+        "mt7986-wo-firmware ",
+        "mt7986-wo-firmware",
+    ]
+    all_237_profiles = [
+        "cudy_tr3000-v1-ubootmod",
+        "cudy_tr3000-v1",
+        "cudy_tr3000-v1-256mb",
+        "netcore_n60-pro",
+        "netcore_n30-pro",
+        "xiaomi_mi-router-ax3000t-mtkuboot",
+        "xiaomi_mi-router-wr30u-ubootmod",
+        "h3c_magic-nx30-pro",
+        "h3c_magic-nx30-pro-nmbm",
+        "cmcc_rax3000m_common",
+        "cmcc_rax3000m-emmc-mtk",
+        "cmcc_rax3000m-nand-mtk",
+        "glinet_gl-mt3000",
+        "qihoo_360t7",
+        "jcg_q30-pro",
+        "xiaomi_redmi-router-ax6000-ubootmod",
+        "ruijie_rg-x60-pro-107m",
+        "ruijie_rg-x60-pro",
+        "glinet_gl-mt6000",
+        "tplink_tl-xdr-common",
+        "tplink_tl-xdr6088",
+        "tplink_tl-xdr6086",
+        "jdcloud_re-cp-03",
+        "asus_tuf-ax4200",
+        "asus_tuf-ax6000",
+    ]
+    for d in all_237_profiles:
+        txt = clean_block(txt, d, mt76_conflict_pkgs)
 
     txt = clean_block(
         txt,
         "netcore_n30-pro",
         ["kmod-usb3 ", "kmod-usb-ledtrig-usbport ", "automount", "  UBOOTENV_IN_UBI := 1\n"],
     )
+    # JDCloud RE-CP-03 uses SquashFS + F2FS (mkf2fs/f2fsck); drop redundant e2fsprogs
+    txt = clean_block(txt, "jdcloud_re-cp-03", ["e2fsprogs ", "e2fsprogs"])
+    # RAX3000M NAND uses UBIFS, no f2fs tools needed
+    txt = clean_block(txt, "cmcc_rax3000m-nand-mtk", [" f2fsck", " mkf2fs"])
+    # TL-XDR6086 has NO physical USB port (unlike XDR6088); move kmod-usb3/automount off tplink_tl-xdr-common onto XDR6088 only
+    txt = clean_block(txt, "tplink_tl-xdr-common", ["  DEVICE_PACKAGES := kmod-usb3 automount\n"])
+    xdr88_old = "define Device/tplink_tl-xdr6088\n  DEVICE_MODEL := TL-XDR6088\n  DEVICE_DTS := mt7986a-tplink-tl-xdr6088\n  ARTIFACT/bl31-uboot.fip := mt7986-bl31-uboot tplink_tl-xdr6088\n  $(call Device/tplink_tl-xdr-common)\n"
+    xdr88_new = xdr88_old + "  DEVICE_PACKAGES += kmod-usb3 automount\n"
+    if xdr88_old in txt and "  $(call Device/tplink_tl-xdr-common)\n  DEVICE_PACKAGES += kmod-usb3 automount\n" not in txt:
+        txt = txt.replace(xdr88_old, xdr88_new, 1)
 
     oray_blocks = """
 define Device/oray_x1pro-v1-ubootmod
@@ -159,11 +199,12 @@ TARGET_DEVICES += oray_x1pro-migrate-uboot
     )
 
     # 4. Wire 03_gpio_switches: enable USB 3.0 5V VBUS power (modem_power GPIO 9)
+    #    Also fixes upstream 237 typo `cudy,tr3000-256mb-v1` -> `cudy,tr3000-v1-256mb`
     gpio_file = Path("target/linux/mediatek/filogic/base-files/etc/board.d/03_gpio_switches")
     must_replace(
         gpio_file,
         "cudy,tr3000-v1|\\\ncudy,tr3000-v1-ubootmod)",
-        "cudy,tr3000-v1|\\\noray,x1pro-v1-ubootmod|\\\noray,x1pro-migrate-uboot|\\\ncudy,tr3000-v1-ubootmod)",
+        "cudy,tr3000-v1|\\\ncudy,tr3000-v1-256mb|\\\noray,x1pro-v1-ubootmod|\\\noray,x1pro-migrate-uboot|\\\ncudy,tr3000-v1-ubootmod)",
         "oray,x1pro-v1-ubootmod",
     )
 
@@ -172,7 +213,7 @@ TARGET_DEVICES += oray_x1pro-migrate-uboot
     must_replace(
         preinit_file,
         "\tcudy,tr3000-v1-ubootmod|\\\n",
-        "\tcudy,tr3000-v1-ubootmod|\\\n\toray,x1pro-v1-ubootmod|\\\n\toray,x1pro-migrate-uboot|\\\n",
+        "\tcudy,tr3000-v1-ubootmod|\\\n\tcudy,tr3000-v1-256mb|\\\n\toray,x1pro-v1-ubootmod|\\\n\toray,x1pro-migrate-uboot|\\\n",
         "oray,x1pro-v1-ubootmod",
     )
 
@@ -207,21 +248,37 @@ TARGET_DEVICES += oray_x1pro-migrate-uboot
             )
             mtwifi_luci_mk.write_text(mtxt, encoding="utf-8")
 
-    # 8. Fix upstream 237 platform.sh bug: route TR3000 & both X1 Pro profiles to nand_do_upgrade
+    # 8. Fix upstream 237 platform.sh: route all UBI-NAND profiles explicitly to nand_do_upgrade
     platform_sh = Path("target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh")
     ptxt = platform_sh.read_text(encoding="utf-8")
     ptxt = ptxt.replace("\tcudy,tr3000-v1-ubootmod|\\\n\tcudy,wbr3000uax-v1-ubootmod|\\\n", "\tcudy,wbr3000uax-v1-ubootmod|\\\n")
-    if "\toray,x1pro-v1-ubootmod|\\\n" not in ptxt:
+    extra_nand_boards = (
+        "\tcudy,tr3000-v1-ubootmod|\\\n"
+        "\tcudy,tr3000-v1-256mb|\\\n"
+        "\toray,x1pro-v1-ubootmod|\\\n"
+        "\toray,x1pro-migrate-uboot|\\\n"
+        "\txiaomi,mi-router-ax3000t-mtkuboot|\\\n"
+        "\th3c,magic-nx30-pro-nmbm|\\\n"
+        "\tcmcc,rax3000m-nand|\\\n"
+        "\tglinet,gl-mt3000|\\\n"
+        "\truijie,rg-x60-pro|\\\n"
+    )
+    if "\tcudy,tr3000-v1-256mb|\\\n" not in ptxt:
+        # Remove old partial insertion if re-run on warm source tree
+        ptxt = ptxt.replace(
+            "\tcudy,tr3000-v1-ubootmod|\\\n\toray,x1pro-v1-ubootmod|\\\n\toray,x1pro-migrate-uboot|\\\n",
+            "",
+        )
         if "\tnetcore,n60-pro|\\\n" not in ptxt:
             raise RuntimeError("Expected netcore,n60-pro anchor not found in platform.sh")
         ptxt = ptxt.replace(
             "\tnetcore,n60-pro|\\\n",
-            "\tcudy,tr3000-v1-ubootmod|\\\n\toray,x1pro-v1-ubootmod|\\\n\toray,x1pro-migrate-uboot|\\\n\tnetcore,n60-pro|\\\n",
+            extra_nand_boards + "\tnetcore,n60-pro|\\\n",
             1,
         )
     platform_sh.write_text(ptxt, encoding="utf-8")
 
-    print("[237-FIXES] Applied Oray X1 Pro (official ubi@0x800000 + migrate ubi@0x5c0000) & bdinfo@0x9 MAC fixes.")
+    print("[237-FIXES] Applied MaoWrt 237 platform cleanups, TR3000-256M USB fix, & Oray X1 Pro board support.")
     return 0
 
 

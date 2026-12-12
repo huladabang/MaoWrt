@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: ''
+      merge_existing_release:
+        description: '增量扩展机型发布时，是否自动合并当前 Latest Release 中未重编的已过检机型（保障 manifest.json 完整）'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   prepare:
@@ -44,6 +49,7 @@ jobs:
       publish_release: ${{ steps.matrix.outputs.publish_release }}
       prerelease: ${{ steps.matrix.outputs.prerelease }}
       requested_tag: ${{ steps.matrix.outputs.requested_tag }}
+      merge_existing: ${{ steps.matrix.outputs.merge_existing }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,6 +62,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish_release }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_MERGE: ${{ inputs.merge_existing_release }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "schedule" ]; then
@@ -68,6 +75,7 @@ jobs:
               echo "publish_release=false" >> "$GITHUB_OUTPUT"
               echo "prerelease=false" >> "$GITHUB_OUTPUT"
               echo "requested_tag=" >> "$GITHUB_OUTPUT"
+              echo "merge_existing=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
@@ -102,9 +110,11 @@ jobs:
           if event == "schedule":
               publish = True
               prerelease = False
+              merge_existing = False
           else:
               publish = os.environ.get("INPUT_PUBLISH", "true").lower() == "true"
               prerelease = os.environ.get("INPUT_PRERELEASE", "false").lower() == "true"
+              merge_existing = (not is_full) and publish and (os.environ.get("INPUT_MERGE", "true").lower() == "true")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write("should_run=true\n")
@@ -113,6 +123,7 @@ jobs:
               out.write(f"publish_release={'true' if publish else 'false'}\n")
               out.write(f"prerelease={'true' if prerelease else 'false'}\n")
               out.write(f"requested_tag={os.environ.get('INPUT_TAG', '').strip()}\n")
+              out.write(f"merge_existing={'true' if merge_existing else 'false'}\n")
           print(f"Resolved {len(matrix_items)} device(s): {[m['slug'] for m in matrix_items]} (publish={publish})")
           PY
 
@@ -255,6 +266,7 @@ jobs:
           REQUESTED_TAG: ${{ needs.prepare.outputs.requested_tag }}
           IS_FULL_MATRIX: ${{ needs.prepare.outputs.is_full_matrix }}
           PUBLISH_RELEASE: ${{ needs.prepare.outputs.publish_release }}
+          MERGE_EXISTING: ${{ needs.prepare.outputs.merge_existing }}
         run: |
           set -euo pipefail
           if [ -n "$REQUESTED_TAG" ]; then
@@ -269,9 +281,12 @@ jobs:
             done
           fi
 
-          EXTRA_ARGS=""
+          EXTRA_ARGS=()
           if [ "$IS_FULL_MATRIX" = "true" ] && [ "$PUBLISH_RELEASE" = "true" ]; then
-            EXTRA_ARGS="--require-all"
+            EXTRA_ARGS+=(--require-all)
+          fi
+          if [ "$MERGE_EXISTING" = "true" ]; then
+            EXTRA_ARGS+=(--merge-from-manifest-url "https://github.com/${{ github.repository }}/releases/latest/download/manifest.json")
           fi
 
           python3 scripts/package_release.py \
@@ -279,9 +294,11 @@ jobs:
             --dist-dir release-assets \
             --release-tag "$TAG" \
             --repo "${{ github.repository }}" \
-            $EXTRA_ARGS
+            "${EXTRA_ARGS[@]}"
 
+          IS_COMPLETE="$(python3 -c 'import json; d=json.load(open("devices.json"))["devices"]; m=json.load(open("release-assets/manifest.json"))["devices"]; print("true" if len(m)==len(d) else "false")')"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_complete=$IS_COMPLETE" >> "$GITHUB_OUTPUT"
           cat release-assets/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
 
           if [ "$PUBLISH_RELEASE" = "true" ] && [ -f output/oray-x1pro/oray_x1pro-migrate-uboot.bin ]; then
@@ -306,7 +323,7 @@ jobs:
           name: "MaoWrt ${{ steps.pkg.outputs.release_tag }}"
           body_path: release-assets/RELEASE_NOTES.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.prepare.outputs.is_full_matrix == 'true' && needs.prepare.outputs.prerelease != 'true' }}
+          make_latest: ${{ steps.pkg.outputs.is_complete == 'true' && needs.prepare.outputs.prerelease != 'true' }}
           files: |
             release-assets/maowrt-*
             release-assets/manifest.json

@@ -11,16 +11,37 @@
 
 ---
 
-## 一、真机验证适配矩阵（仅收录 Wi-Fi 6 / Wi-Fi 7 热门机型）
+## 一、适配机型矩阵（共 23 款 Wi-Fi 6 / Wi-Fi 7 热门机型，全链路统一 `maowrt-*` 命名）
 
-| 机型 | Slug (`web_slug`) | 芯片 / 存储 | 上游分支与无线驱动 | USB 轻 NAS & 共享上网 | 预估可用 `overlay` | 刷机指南 |
-| :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| **Cudy TR3000** | `cudy-tr3000` (`tr3000`) | MT7981B · 512M/128M | 237 `openwrt-24.10-6.6`（闭源 `mtwifi`） | ✅ 启用 | `~68.4 MiB` | [查看](docs/flash-guides/cudy-tr3000.md) |
-| **贝锐蒲公英 X1 Pro** | `oray-x1pro` (`oray-x1pro`) | MT7981B · 512M/128M | 237 `openwrt-24.10-6.6`（专用 U-Boot `ubi@0x800000` + 真原厂 MAC） | ✅ 启用 | `~68.4 MiB` | [查看](docs/flash-guides/oray-x1pro.md) |
-| **磊科 N30 Pro** | `netcore-n30-pro` (`n30pro`) | MT7981B · 512M/128M | 237 `openwrt-24.10-6.6`（闭源 `mtwifi`） | 无 USB | `~78.8 MiB` | [查看](docs/flash-guides/netcore-n30-pro.md) |
-| **磊科 N60 Pro** | `netcore-n60-pro` (`n60pro`) | MT7986A · 512M/128M | 237 `openwrt-24.10-6.6`（闭源 `mt7975` 大功率版） | ✅ 启用 | `~70.3 MiB` | [查看](docs/flash-guides/netcore-n60-pro.md) |
-| **TP-LINK 7DR7299** | `7dr7299` (`7dr7299`) | MT7988A · 1G/128M | 237 `mt798x-mt799x-6.6-mtwifi`（闭源 Wi-Fi 7 + 双万兆） | ✅ 启用 | `~69.3 MiB` | [查看](docs/flash-guides/7dr7299.md) |
-| **腾达泰山 BE7200 Ultra** | `tenda-be7200-ultra` (`be7200ultra`) | MT7987A · 512M/128M | 官方 `immortalwrt/master`（Linux 6.18 + `mt76` Wi-Fi 7） | 无 USB | `~59.1 MiB` | [查看](docs/flash-guides/tenda-be7200-ultra.md) |
+> **大内存与大闪存版本策略**：
+> - **大内存自适应（如磊科 N60 Pro 512MB vs 2GB 版、硬改 1GB 版）**：DRAM 容量由底层 BL2 + U-Boot 在引导时通过 FDT 动态注入内核，**刷入同一份固件即可自动识别全部物理内存**。
+> - **大闪存 / 双存储介质专版（如 Cudy TR3000 128MB vs 256MB 版、移动 RAX3000M 64G eMMC 算力版 vs 128M NAND 版）**：因分区表与文件系统不同，均提供**独立专版固件**，吃满全部闪存容量并严防混刷。
+
+| 机型 | Slug (`web_slug`) | 芯片 / 内存 · 闪存 | 上游分支与无线方案 | USB 轻 NAS | 刷机指南 |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| **Cudy TR3000 (128MB 标准版)** | `cudy-tr3000` (`tr3000`) | `MT7981B` · 512MB / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/cudy-tr3000.md) |
+| **贝锐蒲公英 X1 Pro** | `oray-x1pro` (`oray-x1pro`) | `MT7981B` · 512MB / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/oray-x1pro.md) |
+| **磊科 N30 Pro** | `netcore-n30-pro` (`n30pro`) | `MT7981B` · 512MB / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/netcore-n30-pro.md) |
+| **磊科 N60 Pro** | `netcore-n60-pro` (`n60pro`) | `MT7986A` · 512MB / 2GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/netcore-n60-pro.md) |
+| **TP-LINK 7DR7299** | `7dr7299` (`7dr7299`) | `MT7988A` · 1GB / 128MB SPI-NAND | 237 `mt798x-mt799x-6.6-mtwifi`（闭源 Wi-Fi 7） | ✅ 启用 | [查看](docs/flash-guides/7dr7299.md) |
+| **腾达泰山 BE7200 Ultra** | `tenda-be7200-ultra` (`be7200ultra`) | `MT7987A` · 512MB / 128MB SPI-NAND | 官方 `immortalwrt/master`（Linux 6.18 `mt76` Wi-Fi 7） | 无 USB | [查看](docs/flash-guides/tenda-be7200-ultra.md) |
+| **Cudy TR3000 (256MB 大闪存版)** | `cudy-tr3000-256m` (`tr3000-256m`) | `MT7981B` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/cudy-tr3000-256m.md) |
+| **小米 AX3000T** | `xiaomi-ax3000t` (`ax3000t`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/xiaomi-ax3000t.md) |
+| **新华三 H3C NX30 Pro** | `h3c-nx30-pro` (`nx30pro`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/h3c-nx30-pro.md) |
+| **中国移动 RAX3000M (64G eMMC 算力版)** | `cmcc-rax3000m-emmc` (`rax3000m-emmc`) | `MT7981B` · 512MB / 1GB 自适应 / 64GB eMMC | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/cmcc-rax3000m-emmc.md) |
+| **中国移动 RAX3000M (128M NAND 普通版)** | `cmcc-rax3000m-nand` (`rax3000m-nand`) | `MT7981B` · 512MB / 1GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/cmcc-rax3000m-nand.md) |
+| **GL.iNet GL-MT3000** | `glinet-mt3000` (`gl-mt3000`) | `MT7981B` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/glinet-mt3000.md) |
+| **小米 WR30U** | `xiaomi-wr30u` (`wr30u`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/xiaomi-wr30u.md) |
+| **奇虎 360 T7** | `qihoo-360t7` (`360t7`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/qihoo-360t7.md) |
+| **JCG Q30 Pro** | `jcg-q30-pro` (`q30pro`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/jcg-q30-pro.md) |
+| **红米 AX6000** | `redmi-ax6000` (`rax6000`) | `MT7986A` · 512MB / 1GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/redmi-ax6000.md) |
+| **锐捷天蝎 X60 Pro** | `ruijie-x60-pro` (`x60pro`) | `MT7986A` · 512MB / 1GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/ruijie-x60-pro.md) |
+| **GL.iNet GL-MT6000 (Flint 2)** | `glinet-mt6000` (`gl-mt6000`) | `MT7986A` · 1GB / 8GB eMMC | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/glinet-mt6000.md) |
+| **TP-LINK TL-XDR6088** | `tplink-xdr6088` (`xdr6088`) | `MT7986A` · 512MB / 1GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/tplink-xdr6088.md) |
+| **TP-LINK TL-XDR6086** | `tplink-xdr6086` (`xdr6086`) | `MT7986A` · 512MB / 1GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/tplink-xdr6086.md) |
+| **京东云 无线宝 AX6000 百里** | `jdcloud-re-cp-03` (`jdcloud-baili`) | `MT7986A` · 1GB / 64GB / 128GB eMMC | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/jdcloud-re-cp-03.md) |
+| **华硕 TUF-AX4200 (小旋风)** | `asus-tuf-ax4200` (`tuf-ax4200`) | `MT7986A` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/asus-tuf-ax4200.md) |
+| **华硕 TUF-AX6000** | `asus-tuf-ax6000` (`tuf-ax6000`) | `MT7986A` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/asus-tuf-ax6000.md) |
 
 ---
 

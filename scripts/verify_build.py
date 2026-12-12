@@ -146,13 +146,15 @@ def main() -> int:
         return 1
 
     out_dir = Path(args.output_dir)
-    sysupgrade_files = sorted(out_dir.glob(dev["sysupgrade_glob"]))
+    sysupgrade_files = sorted(out_dir.glob("maowrt-*-squashfs-sysupgrade.*"))
     if not sysupgrade_files:
-        print(f"[ERROR] Missing sysupgrade image matching {dev['sysupgrade_glob']} in {out_dir}", file=sys.stderr)
+        sysupgrade_files = sorted(out_dir.glob(dev["sysupgrade_glob"]))
+    if not sysupgrade_files:
+        print(f"[ERROR] Missing maowrt-* sysupgrade image in {out_dir}", file=sys.stderr)
         return 1
     fw_file = sysupgrade_files[0]
 
-    manifests = sorted(out_dir.glob("*.manifest"))
+    manifests = sorted(out_dir.glob("maowrt-*.manifest")) or sorted(out_dir.glob("*.manifest"))
     if not manifests:
         print(f"[ERROR] Missing .manifest in {out_dir}", file=sys.stderr)
         return 1
@@ -161,6 +163,9 @@ def main() -> int:
     pkgs = parse_manifest(manifest_file)
     errors: list[str] = []
     warnings: list[str] = []
+
+    if not fw_file.name.startswith("maowrt-"):
+        errors.append(f"Firmware filename must be normalized to maowrt-*, got: {fw_file.name}")
 
     # 1. Check banned proxy / bloat packages
     banned_hits: list[str] = []
@@ -192,6 +197,13 @@ def main() -> int:
     usb_bloat_hits = [p for p in BANNED_USB_BLOAT if p in pkgs]
     if usb_bloat_hits:
         warnings.append(f"Slim USB policy warning - unwanted tools present: {', '.join(usb_bloat_hits)}")
+
+    # 3b. Check eMMC F2FS overlay tools when storage_type == "emmc"
+    is_emmc = dev.get("storage_type", "nand") == "emmc"
+    if is_emmc:
+        missing_emmc = [p for p in ["kmod-mmc", "kmod-fs-f2fs", "mkf2fs", "f2fsck"] if p not in pkgs]
+        if missing_emmc:
+            errors.append(f"eMMC model missing required F2FS/MMC overlay packages: {', '.join(missing_emmc)}")
 
     # 4. Check platform wireless / HNAT packages
     if dev["source_group"] == "237-2410-6.6":
@@ -292,16 +304,23 @@ def main() -> int:
             f"oray-x1pro supported_devices must be strictly ['oray,x1pro-v1-ubootmod'], got {supported_devices}!"
         )
 
-    # UBI usable capacity estimation on 128MB SPI-NAND (128KiB PEB -> 124KiB LEB = ~96.875% efficiency
-    # minus ~20 reserved bad-block PEBs = ~2.5 MiB + UBIFS journal/index ~2.5 MiB)
-    ubi_total_mib = float(dev["ubi_size_mib"])
-    ubi_usable_mib = ubi_total_mib * (124.0 / 128.0) - 4.2
-    if dev.get("kernel_in_ubi", True):
-        occupied_in_ubi_mib = fw_mib
+    # UBI / eMMC usable capacity estimation
+    part_total_mib = float(dev["ubi_size_mib"])
+    if is_emmc:
+        part_usable_mib = part_total_mib * 0.98
+        occupied_in_ubi_mib = rootfs_mib if rootfs_mib > 0 else fw_mib
+        part_label = "eMMC rootfs 分区容量"
+        part_desc = "SquashFS + F2FS 自动挂载剩余空间（支持按需扩容）"
     else:
-        occupied_in_ubi_mib = rootfs_mib if rootfs_mib > 0 else max(0.0, fw_mib - (kernel_mib or 4.8))
+        part_usable_mib = part_total_mib * (124.0 / 128.0) - 4.2
+        if dev.get("kernel_in_ubi", True):
+            occupied_in_ubi_mib = fw_mib
+        else:
+            occupied_in_ubi_mib = rootfs_mib if rootfs_mib > 0 else max(0.0, fw_mib - (kernel_mib or 4.8))
+        part_label = "UBI 分区总容量"
+        part_desc = "Kernel + RootFS + Overlay 共用 UBI" if dev.get("kernel_in_ubi", True) else "独立 6M Kernel + 90M UBI"
 
-    est_overlay_mib = ubi_usable_mib - occupied_in_ubi_mib
+    est_overlay_mib = part_usable_mib - occupied_in_ubi_mib
     if est_overlay_mib < args.min_overlay_mib:
         errors.append(
             f"Estimated free overlay ({est_overlay_mib:.1f} MiB) is below {args.min_overlay_mib:.1f} MiB redline!"
@@ -314,7 +333,7 @@ def main() -> int:
     status_str = "PASS" if not errors else "FAIL"
 
     report_lines = [
-        f"# MaoWrt 本地编译自检报告 — {dev['name']} (`{dev['slug']}`)",
+        f"# MaoWrt 编译自检报告 — {dev['name']} (`{dev['slug']}`)",
         "",
         f"- **自检结论**: **{'✅ 通过 (PASS)' if not errors else '❌ 未通过 (FAIL)'}**",
         f"- **构建时间**: `{build_time} (Asia/Shanghai)`",
@@ -322,22 +341,22 @@ def main() -> int:
         f"- **上游源码**: `{dev['repo']}` (`{dev['branch']}`)",
         f"- **内核与同源 `kmod-tun`**: `kernel = {kernel_ver}` / `kmod-tun = {kmod_tun_ver}`",
         "",
-        "## 一、固件产物与 128MB 闪存空间核算",
+        "## 一、固件产物与闪存空间核算",
         "",
         f"| 指标 | 数值 | 说明 |",
         f"| :--- | :--- | :--- |",
-        f"| **升级包文件名** | `{fw_file.name}` | 刷机主固件 |",
+        f"| **升级包文件名** | `{fw_file.name}` | 刷机主固件（统一 `maowrt-*` 命名） |",
         f"| **SHA256** | `{fw_sha256}` | 完整性校验 |",
         f"| **升级包体积** | **`{fw_mib:.2f} MiB`** (`{fw_bytes:,}` bytes) | SquashFS 256K xz 压缩 |",
     ]
     if kernel_mib > 0:
-        max_note = f"上限 {dev['kernel_max_mib']} MiB" if "kernel_max_mib" in dev else "UBI 内核卷"
+        max_note = f"上限 {dev['kernel_max_mib']} MiB" if "kernel_max_mib" in dev else "FIT 内核"
         report_lines.append(f"| **独立内核体积** | `{kernel_mib:.2f} MiB` | {max_note} |")
     if rootfs_mib > 0:
         report_lines.append(f"| **SquashFS RootFS** | `{rootfs_mib:.2f} MiB` | 只读根文件系统净体积 |")
     report_lines.extend([
-        f"| **UBI 分区总容量** | `{ubi_total_mib:.1f} MiB` | `{ 'Kernel + RootFS + Overlay 共用 UBI' if dev.get('kernel_in_ubi', True) else '独立 6M Kernel + 90M UBI' }` |",
-        f"| **预估可用 `overlay` 空间** | **`~{est_overlay_mib:.1f} MiB`** | 已扣除 UBI LEB 头、坏块预留与 UBIFS 日志开销（红线 ≥ 25~30 MiB） |",
+        f"| **{part_label}** | `{part_total_mib:.1f} MiB` | `{part_desc}` |",
+        f"| **预估可用 `overlay` 空间** | **`~{est_overlay_mib:.1f} MiB`** | 已扣除文件系统元数据开销（红线 ≥ 25~30 MiB） |",
         "",
         "## 二、猫点饭生态与核心必装包核对 (`.manifest`)",
         "",

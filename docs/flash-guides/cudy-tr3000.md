@@ -1,6 +1,7 @@
 # Cudy TR3000 v1 (128MB · 112M UBI) — MaoWrt 刷机说明
 
-- **适用硬件**：Cudy TR3000 v1（MT7981B · 512MB RAM · 128MB SPI-NAND，兼容 SN 2544 新批次闪存）
+- **适用硬件**：Cudy TR3000 v1 **128MB 标准版（硬件 ID `R47`）**（MT7981B · 512MB RAM · 128MB SPI-NAND，兼容 SN 2544 新批次闪存）
+  - ⚠️ **版本区分**：若您购买的是 **Cudy TR3000 官方 256MB 大闪存版（硬件 ID `R103`）**，请下载专属大闪存版固件 `maowrt-*-cudy-tr3000-256m-squashfs-sysupgrade.bin`（`230 MiB` 完整 UBI 大分区），切勿与 128MB 版混刷。
 - **前置条件**：已刷入支持 **112M UBI (`0x5c0000` / `114688k`)** 的第三方 U-Boot（如 `bl-mt798x-dhcpd` 三布局 U-Boot）
 - **完整图文教程**：<https://mao.fan/article/216>
 

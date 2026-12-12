@@ -347,16 +347,46 @@ if ! make -j"$(nproc)"; then
   make -j1 V=s
 fi
 
-# 7. Collect artifacts & run strict self-check report
-echo "[7/7] Collecting firmware artifacts & running compliance self-check..."
+# 7. Collect artifacts, normalize filenames to maowrt-*, & run strict self-check report
+echo "[7/7] Collecting firmware artifacts, normalizing to maowrt-* naming & running self-check..."
 BIN_DIR="$SRC_DIR/bin/targets/${DEV_TARGET}/${DEV_SUBTARGET}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-find "$BIN_DIR" -maxdepth 1 -type f \
-  \( -name "*${DEV_DEVICE_PROFILE}*" -o -name "sha256sums" -o -name "profiles.json" -o -name "version.buildinfo" \) \
-  -exec cp -f {} "$OUT_DIR/" \;
 cp -f "$SRC_DIR/.config" "$OUT_DIR/build.config"
+for meta_f in profiles.json version.buildinfo; do
+  [ -f "$BIN_DIR/$meta_f" ] && cp -f "$BIN_DIR/$meta_f" "$OUT_DIR/$meta_f"
+done
+
+# Copy & rename sysupgrade / factory / initramfs / manifest so zero "immortalwrt-*" filenames remain
+SYSUPG_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.bin" -o -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.itb" \) | sort | head -n1 || true)"
+if [ -z "$SYSUPG_RAW" ]; then
+  echo "[FATAL] Expected sysupgrade image for ${DEV_DEVICE_PROFILE} not found in ${BIN_DIR}!" >&2
+  ls -la "$BIN_DIR" >&2 || true
+  exit 1
+fi
+SYSUPG_EXT=".bin"
+[[ "$SYSUPG_RAW" == *.itb ]] && SYSUPG_EXT=".itb"
+cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade${SYSUPG_EXT}"
+
+FACTORY_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-factory.bin" -o -name "*${DEV_DEVICE_PROFILE}-factory.bin" \) | sort | head -n1 || true)"
+if [ -n "$FACTORY_RAW" ]; then
+  cp -f "$FACTORY_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-factory.bin"
+fi
+
+INITRAMFS_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-initramfs-*" \) | sort | head -n1 || true)"
+if [ -n "$INITRAMFS_RAW" ]; then
+  INIT_SUFFIX="${INITRAMFS_RAW##*${DEV_DEVICE_PROFILE}-}"
+  cp -f "$INITRAMFS_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-${INIT_SUFFIX}"
+fi
+
+MANIFEST_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f -name "*${DEV_DEVICE_PROFILE}.manifest" | sort | head -n1 || true)"
+if [ -z "$MANIFEST_RAW" ]; then
+  MANIFEST_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f -name "*.manifest" | sort | head -n1 || true)"
+fi
+if [ -n "$MANIFEST_RAW" ]; then
+  cp -f "$MANIFEST_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}.manifest"
+fi
 
 # Locate raw rootfs squashfs & kernel image in build_dir for exact partition sizing
 KDIR="$(find "$SRC_DIR/build_dir/target-"* -maxdepth 2 -type d -name "linux-${DEV_TARGET}_${DEV_SUBTARGET}" | head -n1 || true)"
@@ -374,5 +404,5 @@ python3 "$MAOWRT_ROOT/scripts/verify_build.py" \
   --rootfs-squashfs "$ROOTFS_SQFS" \
   --kernel-bin "$KERNEL_BIN"
 
-(cd "$OUT_DIR" && shasum -a 256 * > SHA256SUMS.txt 2>/dev/null || sha256sum * > SHA256SUMS.txt)
-echo "[DONE] Artifacts & self-check report saved to: $OUT_DIR"
+(cd "$OUT_DIR" && shasum -a 256 maowrt-* REPORT.md manifest-entry.json > SHA256SUMS.txt 2>/dev/null || sha256sum maowrt-* REPORT.md manifest-entry.json > SHA256SUMS.txt)
+echo "[DONE] MaoWrt-named artifacts & self-check report saved to: $OUT_DIR"
