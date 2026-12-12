@@ -283,6 +283,8 @@ if [ "$DEV_USB_LITE" = "1" ]; then
 else
   cat "$MAOWRT_ROOT/configs/no-usb.config" >> .config
 fi
+# Re-apply device config after usb-lite/no-usb so per-device requirements (e.g. eMMC mkf2fs/f2fsck) win
+cat "$MAOWRT_ROOT/$DEV_DEVICE_CONFIG" >> .config
 
 # Enable host ccache, external Go bootstrap (required on linux/arm64 & speeds up x86_64 CI), & fast CDN localmirror
 mkdir -p "$WORKDIR/.gocache"
@@ -300,18 +302,24 @@ fi
 
 make defconfig
 
-# Re-apply explicit exclusions once more in case any default dependency selected an unwanted tool, then finalize defconfig
+# Re-apply explicit exclusions once more in case any default dependency selected an unwanted tool,
+# followed by device-specific overrides (highest precedence), then finalize defconfig
 cat "$MAOWRT_ROOT/configs/common.config" >> .config
 if [ "$DEV_USB_LITE" = "1" ]; then
   cat "$MAOWRT_ROOT/configs/usb-lite.config" >> .config
 else
   cat "$MAOWRT_ROOT/configs/no-usb.config" >> .config
 fi
+cat "$MAOWRT_ROOT/$DEV_DEVICE_CONFIG" >> .config
 make defconfig
 
 echo "[PRE-CHECK] Verifying target & key packages in resolved .config..."
 grep -E "^CONFIG_TARGET_.*DEVICE_${DEV_DEVICE_PROFILE}=y$" .config
-for req in luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-device-gateway quark-webdav-lite luci-app-store tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn ip-full kmod-tun; do
+REQUIRED_PKGS=(luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-device-gateway quark-webdav-lite luci-app-store tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn ip-full kmod-tun)
+if [ "${DEV_STORAGE_TYPE:-nand}" = "emmc" ]; then
+  REQUIRED_PKGS+=(kmod-mmc kmod-fs-f2fs mkf2fs f2fsck)
+fi
+for req in "${REQUIRED_PKGS[@]}"; do
   if ! grep -q "^CONFIG_PACKAGE_${req}=y$" .config; then
     echo "[FATAL] Required package CONFIG_PACKAGE_${req}=y was not resolved in .config!" >&2
     exit 1

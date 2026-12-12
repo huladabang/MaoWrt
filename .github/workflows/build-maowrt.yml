@@ -2,6 +2,7 @@ name: Build & Release MaoWrt
 
 permissions:
   contents: write
+  actions: read
 
 on:
   # Bi-monthly scheduled build: 1st & 15th of every month at 03:00 Beijing Time (Asia/Shanghai).
@@ -37,6 +38,11 @@ on:
         required: false
         type: boolean
         default: true
+      reuse_run_id:
+        description: '可选：复用指定历史 Run ID 中已过检上传的 maowrt-device-* 产物（用于仅增量补编个别机型后合并发版）'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   prepare:
@@ -50,6 +56,7 @@ jobs:
       prerelease: ${{ steps.matrix.outputs.prerelease }}
       requested_tag: ${{ steps.matrix.outputs.requested_tag }}
       merge_existing: ${{ steps.matrix.outputs.merge_existing }}
+      reuse_run_id: ${{ steps.matrix.outputs.reuse_run_id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,6 +70,7 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_TAG: ${{ inputs.release_tag }}
           INPUT_MERGE: ${{ inputs.merge_existing_release }}
+          INPUT_REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "schedule" ]; then
@@ -76,6 +84,7 @@ jobs:
               echo "prerelease=false" >> "$GITHUB_OUTPUT"
               echo "requested_tag=" >> "$GITHUB_OUTPUT"
               echo "merge_existing=false" >> "$GITHUB_OUTPUT"
+              echo "reuse_run_id=" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
@@ -124,6 +133,7 @@ jobs:
               out.write(f"prerelease={'true' if prerelease else 'false'}\n")
               out.write(f"requested_tag={os.environ.get('INPUT_TAG', '').strip()}\n")
               out.write(f"merge_existing={'true' if merge_existing else 'false'}\n")
+              out.write(f"reuse_run_id={os.environ.get('INPUT_REUSE_RUN_ID', '').strip()}\n")
           print(f"Resolved {len(matrix_items)} device(s): {[m['slug'] for m in matrix_items]} (publish={publish})")
           PY
 
@@ -250,11 +260,37 @@ jobs:
           path: _downloaded_artifacts
 
       - name: Assemble output/<slug>/ directory tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REUSE_RUN_ID: ${{ needs.prepare.outputs.reuse_run_id }}
         run: |
+          set -euo pipefail
           mkdir -p output
+          if [ -n "$REUSE_RUN_ID" ]; then
+            echo "[REUSE] Downloading verified maowrt-device-* artifacts from run ${REUSE_RUN_ID}..."
+            mkdir -p _reused_artifacts
+            gh run download "$REUSE_RUN_ID" \
+              --repo "${{ github.repository }}" \
+              --pattern "maowrt-device-*" \
+              --dir _reused_artifacts
+            if [ -f _reused_artifacts/manifest-entry.json ]; then
+              slug="$(jq -r .slug _reused_artifacts/manifest-entry.json)"
+              rm -rf "output/$slug"
+              mkdir -p "output/$slug"
+              cp -a _reused_artifacts/. "output/$slug/"
+            else
+              for d in _reused_artifacts/maowrt-device-*; do
+                [ -d "$d" ] || continue
+                slug="${d##*maowrt-device-}"
+                rm -rf "output/$slug"
+                cp -a "$d" "output/$slug"
+              done
+            fi
+          fi
           for d in _downloaded_artifacts/maowrt-device-*; do
             [ -d "$d" ] || continue
             slug="${d##*maowrt-device-}"
+            rm -rf "output/$slug"
             cp -a "$d" "output/$slug"
           done
           ls -la output/
