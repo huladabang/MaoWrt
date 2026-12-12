@@ -56,6 +56,7 @@ cat > uboot-mtk-20250711/arch/arm/dts/mt7981-oray-x1-pro.dts <<'EOF'
 			factory_part = "ubi_0";
 			sysupgrade_kernel_ubipart = "ubi_0";
 			sysupgrade_rootfs_ubipart = "ubi_0";
+			cmdline = "console=ttyS0,115200n1 loglevel=8 boot_sys=0 boot_count=0 ubi.mtd=ubi_0";
 		};
 
 		layout@2 {
@@ -314,12 +315,13 @@ for lbl, mp in zip(labels, parts_list):
     if fip_offset != 0x380000:
         raise SystemExit(f"[FATAL] Layout {lbl} fip offset is {hex(fip_offset or 0)}, expected 0x380000!")
 
-# 4. Verify compiled-in Oray auxiliary restore strings and ATF 2025 TRNG support
+# 4. Verify compiled-in Oray auxiliary restore strings, stock cmdline, and ATF 2025 TRNG support
 for required_marker in [
     b"restoring Oray X1 Pro stock auxiliary partitions",
     b"bdinfo stock tail",
     b"kpanic stock partition",
     b"Erasing complete Oray ubi_0 stock slot before update",
+    b"console=ttyS0,115200n1 loglevel=8 boot_sys=0 boot_count=0 ubi.mtd=ubi_0",
     b"trng NOT ready",
 ]:
     if required_marker not in data:
