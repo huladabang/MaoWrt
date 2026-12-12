@@ -1,0 +1,61 @@
+name: Build Oray X1 Pro Dedicated U-Boot
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '是否同步更新 uboot-oray-x1pro-sp1 Release'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  uboot:
+    name: Build & Reverse-Verify Oray X1 Pro SP1 U-Boot
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout MaoWrt repository
+        uses: actions/checkout@v4
+
+      - name: Install U-Boot & ATF cross-compile dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates curl device-tree-compiler dos2unix \
+            flex gcc-aarch64-linux-gnu git libgnutls28-dev libssl-dev nodejs npm patch \
+            python-is-python3 python3 python3-dev python3-pyelftools python3-setuptools \
+            swig uuid-dev xxd
+          sudo mkdir -p /workdir
+          sudo chown -R "$USER:$USER" /workdir
+
+      - name: Build & decompile-verify .fip binary
+        env:
+          WORKDIR: /workdir
+        run: |
+          chmod +x scripts/build_uboot_x1pro.sh
+          ./scripts/build_uboot_x1pro.sh
+          cat output/oray-x1pro-uboot/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload U-Boot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maowrt-uboot-oray-x1pro-sp1
+          path: output/oray-x1pro-uboot/
+          retention-days: 30
+
+      - name: Publish / Update uboot-oray-x1pro-sp1 Release
+        if: ${{ inputs.publish_release == true || inputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: uboot-oray-x1pro-sp1
+          name: "MaoWrt 贝锐蒲公英 X1 Pro 专用三布局 U-Boot (SP1)"
+          body_path: output/oray-x1pro-uboot/REPORT.md
+          make_latest: false
+          files: |
+            output/oray-x1pro-uboot/*.fip
+            output/oray-x1pro-uboot/*.img
+            output/oray-x1pro-uboot/*.patch
+            output/oray-x1pro-uboot/SHA256SUMS.txt

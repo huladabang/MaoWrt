@@ -1,0 +1,299 @@
+name: Build & Release MaoWrt
+
+permissions:
+  contents: write
+
+on:
+  # Bi-monthly scheduled build: 1st & 15th of every month at 03:00 Beijing Time (Asia/Shanghai).
+  # 19:00 UTC on days 14 and 28-31 corresponds to 03:00 CST on the next day;
+  # the prepare job checks TZ=Asia/Shanghai date +%d is strictly 01 or 15.
+  schedule:
+    - cron: '0 19 14,28-31 * *'
+
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '编译机型：填 all 编译全部机型，或填单个/逗号分隔 slug（如 oray-x1pro, cudy-tr3000, netcore-n30-pro, netcore-n60-pro, 7dr7299, tenda-be7200-ultra）'
+        required: true
+        type: string
+        default: 'all'
+      publish_release:
+        description: '是否发布到 GitHub Releases（单机型云端试跑建议取消勾选，避免覆盖全量 latest manifest.json）'
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: '是否标记为 Pre-release 预发布版本'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: '自定义 Release Tag（留空则自动按北京时间生成 vYYYY.MM.DD）'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      should_run: ${{ steps.matrix.outputs.should_run }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      is_full_matrix: ${{ steps.matrix.outputs.is_full_matrix }}
+      publish_release: ${{ steps.matrix.outputs.publish_release }}
+      prerelease: ${{ steps.matrix.outputs.prerelease }}
+      requested_tag: ${{ steps.matrix.outputs.requested_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve schedule guard & device matrix
+        id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DEVICE: ${{ inputs.device }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            DAY_CN="$(TZ=Asia/Shanghai date +%d)"
+            if [ "$DAY_CN" != "01" ] && [ "$DAY_CN" != "15" ]; then
+              echo "Current Asia/Shanghai date is day ${DAY_CN} (not 01 or 15). Skipping scheduled build."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "matrix=[]" >> "$GITHUB_OUTPUT"
+              echo "is_full_matrix=false" >> "$GITHUB_OUTPUT"
+              echo "publish_release=false" >> "$GITHUB_OUTPUT"
+              echo "prerelease=false" >> "$GITHUB_OUTPUT"
+              echo "requested_tag=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          python3 - <<'PY'
+          import json, os, sys
+          cfg = json.load(open("devices.json", encoding="utf-8"))
+          all_devs = cfg["devices"]
+          event = os.environ.get("EVENT_NAME", "")
+          raw_target = (os.environ.get("INPUT_DEVICE") or "all").strip()
+          if event == "schedule" or raw_target.lower() == "all":
+              selected = all_devs
+              is_full = True
+          else:
+              wanted = [s.strip() for s in raw_target.split(",") if s.strip()]
+              by_slug = {d["slug"]: d for d in all_devs}
+              unknown = [s for s in wanted if s not in by_slug]
+              if unknown:
+                  sys.exit(f"[FATAL] Unknown device slug(s): {unknown}. Valid slugs: {list(by_slug)}")
+              selected = [by_slug[s] for s in wanted]
+              is_full = (len(selected) == len(all_devs))
+
+          matrix_items = [
+              {
+                  "slug": d["slug"],
+                  "name": d["name"],
+                  "source_group": d["source_group"],
+              }
+              for d in selected
+          ]
+
+          if event == "schedule":
+              publish = True
+              prerelease = False
+          else:
+              publish = os.environ.get("INPUT_PUBLISH", "true").lower() == "true"
+              prerelease = os.environ.get("INPUT_PRERELEASE", "false").lower() == "true"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("should_run=true\n")
+              out.write(f"matrix={json.dumps(matrix_items, ensure_ascii=False)}\n")
+              out.write(f"is_full_matrix={'true' if is_full else 'false'}\n")
+              out.write(f"publish_release={'true' if publish else 'false'}\n")
+              out.write(f"prerelease={'true' if prerelease else 'false'}\n")
+              out.write(f"requested_tag={os.environ.get('INPUT_TAG', '').strip()}\n")
+          print(f"Resolved {len(matrix_items)} device(s): {[m['slug'] for m in matrix_items]} (publish={publish})")
+          PY
+
+  build:
+    name: Build · ${{ matrix.device.name }} (${{ matrix.device.slug }})
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout MaoWrt repository
+        uses: actions/checkout@v4
+
+      - name: Maximize runner disk space (~55+ GiB free)
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/lib/node_modules
+          sudo docker system prune -af --volumes || true
+          sudo apt-get clean
+          sudo mkdir -p /workdir/dl-cache /workdir/.ccache /workdir/.gocache
+          sudo chown -R "$USER:$USER" /workdir
+          df -h
+
+      - name: Install OpenWrt / ImmortalWrt build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ca-certificates ccache clang cmake cpio curl device-tree-compiler fastjar \
+            file flex gawk gcc-multilib g++-multilib genisoimage gettext git gnutls-bin gperf \
+            haveged help2man intltool jq lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev lld llvm lrzsz msmtp nano \
+            ninja-build p7zip-full patch pkgconf python-is-python3 python3 python3-pip \
+            python3-ply python3-pyelftools python3-setuptools qemu-utils quilt rsync scons \
+            squashfs-tools subversion swig texinfo time upx-ucl unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: Setup Go 1.24 external bootstrap
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Restore dl/ tarball cache (${{ matrix.device.source_group }})
+        uses: actions/cache@v4
+        with:
+          path: /workdir/dl-cache
+          key: maowrt-dl-${{ matrix.device.source_group }}-${{ github.run_id }}
+          restore-keys: |
+            maowrt-dl-${{ matrix.device.source_group }}-
+
+      - name: Restore ccache & Go build cache (${{ matrix.device.slug }})
+        uses: actions/cache@v4
+        with:
+          path: |
+            /workdir/.ccache
+            /workdir/.gocache
+          key: maowrt-ccache-${{ matrix.device.source_group }}-${{ matrix.device.slug }}-${{ github.run_id }}
+          restore-keys: |
+            maowrt-ccache-${{ matrix.device.source_group }}-${{ matrix.device.slug }}-
+            maowrt-ccache-${{ matrix.device.source_group }}-
+
+      - name: Configure ccache & resilient curl mirror failover
+        run: |
+          ccache --max-size=4G
+          ccache -z
+          cat > ~/.curlrc <<'EOF'
+          connect-timeout = 15
+          speed-limit = 10240
+          speed-time = 15
+          EOF
+
+      - name: Compile MaoWrt & run CI compliance/size gate (${{ matrix.device.slug }})
+        env:
+          WORKDIR: /workdir
+          DL_CACHE_DIR: /workdir/dl-cache
+          CCACHE_DIR: /workdir/.ccache
+          GOPROXY: https://proxy.golang.org,direct
+        run: |
+          chmod +x scripts/build.sh scripts/verify_build.py
+          ./scripts/build.sh "${{ matrix.device.slug }}"
+          ccache -s || true
+          cat "output/${{ matrix.device.slug }}/REPORT.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified device firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maowrt-device-${{ matrix.device.slug }}
+          path: output/${{ matrix.device.slug }}/
+          retention-days: 14
+
+  release:
+    name: Package Release & Generate manifest.json
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout MaoWrt repository
+        uses: actions/checkout@v4
+
+      - name: Download all built device artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: maowrt-device-*
+          path: _downloaded_artifacts
+
+      - name: Assemble output/<slug>/ directory tree
+        run: |
+          mkdir -p output
+          for d in _downloaded_artifacts/maowrt-device-*; do
+            [ -d "$d" ] || continue
+            slug="${d##*maowrt-device-}"
+            cp -a "$d" "output/$slug"
+          done
+          ls -la output/
+
+      - name: Resolve Release Tag & Package standardized assets + manifest.json
+        id: pkg
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ needs.prepare.outputs.requested_tag }}
+          IS_FULL_MATRIX: ${{ needs.prepare.outputs.is_full_matrix }}
+          PUBLISH_RELEASE: ${{ needs.prepare.outputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REQUESTED_TAG" ]; then
+            TAG="$REQUESTED_TAG"
+          else
+            BASE_TAG="v$(TZ=Asia/Shanghai date +'%Y.%m.%d')"
+            TAG="$BASE_TAG"
+            REV=2
+            while gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; do
+              TAG="${BASE_TAG}-r${REV}"
+              REV=$((REV + 1))
+            done
+          fi
+
+          EXTRA_ARGS=""
+          if [ "$IS_FULL_MATRIX" = "true" ] && [ "$PUBLISH_RELEASE" = "true" ]; then
+            EXTRA_ARGS="--require-all"
+          fi
+
+          python3 scripts/package_release.py \
+            --output-root output \
+            --dist-dir release-assets \
+            --release-tag "$TAG" \
+            --repo "${{ github.repository }}" \
+            $EXTRA_ARGS
+
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          cat release-assets/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload packaged release bundle as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maowrt-release-${{ steps.pkg.outputs.release_tag }}
+          path: release-assets/
+          retention-days: 14
+
+      - name: Publish GitHub Release & manifest.json
+        if: needs.prepare.outputs.publish_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.release_tag }}
+          name: "MaoWrt ${{ steps.pkg.outputs.release_tag }}"
+          body_path: release-assets/RELEASE_NOTES.md
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.is_full_matrix == 'true' && needs.prepare.outputs.prerelease != 'true' }}
+          files: |
+            release-assets/maowrt-*
+            release-assets/manifest.json
+            release-assets/SHA256SUMS.txt

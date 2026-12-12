@@ -1,0 +1,12 @@
+# Local build caches & outputs
+/cache/
+/output/
+/release-assets/
+/maowrt-lima.yaml
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+Thumbs.db

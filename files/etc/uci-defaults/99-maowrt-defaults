@@ -1,0 +1,132 @@
+#!/bin/sh
+# =====================================================================
+# MaoWrt System Defaults (files/etc/uci-defaults/99-maowrt-defaults)
+# Powered by 猫点饭 (https://mao.fan)
+# =====================================================================
+
+# 1. Hostname, Timezone (Asia/Shanghai) & NTP
+uci -q batch <<-'EOF'
+	set system.@system[0].hostname='MaoWrt'
+	set system.@system[0].timezone='CST-8'
+	set system.@system[0].zonename='Asia/Shanghai'
+	delete system.ntp.server
+	add_list system.ntp.server='ntp.aliyun.com'
+	add_list system.ntp.server='ntp.tencent.com'
+	add_list system.ntp.server='cn.ntp.org.cn'
+	add_list system.ntp.server='time.apple.com'
+	commit system
+EOF
+
+# 2. Default LAN IP: 192.168.6.1
+uci -q batch <<-'EOF'
+	set network.lan.ipaddr='192.168.6.1'
+	set network.lan.netmask='255.255.255.0'
+	commit network
+EOF
+
+# 3. Default LuCI Language (zh_cn) & MaoFan Default Theme
+uci -q batch <<-'EOF'
+	set luci.main.lang='zh_cn'
+	set luci.themes.Maofan='/luci-static/maofan'
+	set luci.main.mediaurlbase='/luci-static/maofan'
+	commit luci
+EOF
+
+# 4. Empty initial root password (owner sets password on first login)
+sed -i -E 's|^root:[^:]*:|root::|' /etc/shadow 2>/dev/null || true
+
+# 5. Enable FullCone NAT1 & Hardware Offloading where supported by firewall4
+if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	uci -q set firewall.@defaults[0].fullcone='1'
+	uci -q set firewall.@defaults[0].fullcone6='1'
+	# For mainline mt76 builds without proprietary mediatek_hnat module, enable firewall4 HW flow offload + WED
+	if [ ! -f /etc/init.d/turboacc ] && ls /lib/modules/*/mt7996e.ko >/dev/null 2>&1; then
+		uci -q set firewall.@defaults[0].flow_offloading='1'
+		uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+		echo "options mt7996e wed_enable=Y" > /etc/modules.d/99-mt7996e-wed
+	fi
+	uci -q commit firewall
+fi
+
+# 6. Plug-and-Play USB Tethering WAN (usbwan) on USB-capable models
+# Covers Android USB Tethering (RNDIS) & 4G/5G USB Wi-Fi Dongles (CDC-Ether / CDC-NCM)
+if ls /lib/modules/*/rndis_host.ko >/dev/null 2>&1 || ls /lib/modules/*/cdc_ether.ko >/dev/null 2>&1; then
+	# Ensure primary wired WAN has metric 10 so USB WAN (metric 20) acts as seamless plug-and-play / failover
+	if uci -q get network.wan >/dev/null 2>&1 && [ -z "$(uci -q get network.wan.metric)" ]; then
+		uci -q set network.wan.metric='10'
+	fi
+
+	if ! uci -q get network.usbwan >/dev/null 2>&1; then
+		uci -q batch <<-'EOF'
+			set network.usbwan=interface
+			set network.usbwan.proto='dhcp'
+			set network.usbwan.device='usb0'
+			set network.usbwan.metric='20'
+			set network.usbwan.peerdns='1'
+			commit network
+		EOF
+	fi
+
+	# Attach usbwan to the firewall 'wan' zone
+	wan_zone_idx=0
+	while uci -q get "firewall.@zone[$wan_zone_idx]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "firewall.@zone[$wan_zone_idx].name")" = "wan" ]; then
+			if ! uci -q get "firewall.@zone[$wan_zone_idx].network" | grep -qw "usbwan"; then
+				uci -q add_list "firewall.@zone[$wan_zone_idx].network=usbwan"
+				uci -q commit firewall
+			fi
+			break
+		fi
+		wan_zone_idx=$((wan_zone_idx + 1))
+	done
+
+	# Enable anonymous USB storage auto-mount
+	if uci -q get fstab.@global[0] >/dev/null 2>&1; then
+		uci -q set fstab.@global[0].anon_mount='1'
+		uci -q set fstab.@global[0].auto_mount='1'
+		uci -q commit fstab
+	fi
+fi
+
+# 7. Enable wireless radios & migrate default untouched SSIDs to MaoWrt-2.4G / MaoWrt-5G
+if [ -f /etc/config/wireless ]; then
+	radio_idx=0
+	while uci -q get "wireless.@wifi-device[$radio_idx]" >/dev/null 2>&1; do
+		uci -q set "wireless.@wifi-device[$radio_idx].disabled=0"
+		uci -q set "wireless.@wifi-device[$radio_idx].country=CN"
+		radio_idx=$((radio_idx + 1))
+	done
+
+	iface_idx=0
+	while uci -q get "wireless.@wifi-iface[$iface_idx]" >/dev/null 2>&1; do
+		cur_ssid="$(uci -q get "wireless.@wifi-iface[$iface_idx].ssid")"
+		iface_dev="$(uci -q get "wireless.@wifi-iface[$iface_idx].device")"
+		dev_band="$(uci -q get "wireless.${iface_dev}.band")"
+		case "$cur_ssid" in
+			ImmortalWrt-2.4G|OpenWrt-2.4G)
+				uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-2.4G"
+				;;
+			ImmortalWrt-5G|OpenWrt-5G)
+				uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-5G"
+				;;
+			ImmortalWrt-6G|OpenWrt-6G)
+				uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-6G"
+				;;
+			ImmortalWrt|OpenWrt)
+				case "$dev_band" in
+					2g|2G) uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-2.4G" ;;
+					5g|5G) uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-5G" ;;
+					6g|6G) uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-6G" ;;
+					*)     uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt" ;;
+				esac
+				;;
+		esac
+		iface_idx=$((iface_idx + 1))
+	done
+	uci -q commit wireless
+fi
+
+# 8. Clear LuCI cache so MaoFan theme renders immediately on first boot
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache* 2>/dev/null || true
+
+exit 0

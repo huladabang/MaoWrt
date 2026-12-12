@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# =====================================================================
+# MaoWrt Unified Build & Verification Script (scripts/build.sh)
+# Runs inside Ubuntu 24.04 environment (local Lima VM or GitHub Actions)
+# =====================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MAOWRT_ROOT="${MAOWRT_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+DEVICES_JSON="$MAOWRT_ROOT/devices.json"
+WORKDIR="${WORKDIR:-/workdir}"
+DL_CACHE_DIR="${DL_CACHE_DIR:-$MAOWRT_ROOT/cache/dl}"
+CCACHE_DIR="${CCACHE_DIR:-$WORKDIR/.ccache}"
+
+SLUG="${1:-}"
+CLEAN_OTHER="${CLEAN_OTHER:-0}"
+SKIP_FEEDS="${SKIP_FEEDS:-0}"
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+
+if [ -z "$SLUG" ]; then
+  echo "Usage: $0 <device-slug>   (e.g. cudy-tr3000 | oray-x1pro | 7dr7299 | netcore-n30-pro | netcore-n60-pro | tenda-be7200-ultra)" >&2
+  exit 1
+fi
+
+export TZ="Asia/Shanghai"
+mkdir -p "$WORKDIR" "$DL_CACHE_DIR" "$CCACHE_DIR" "$MAOWRT_ROOT/output"
+
+# Parse device metadata from devices.json
+eval "$(python3 - "$DEVICES_JSON" "$SLUG" <<'PY'
+import json, shlex, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+dev = next((d for d in data["devices"] if d["slug"] == sys.argv[2]), None)
+if not dev:
+    sys.exit(f"Device slug not found: {sys.argv[2]}")
+for k, v in dev.items():
+    if isinstance(v, bool):
+        v_str = "1" if v else "0"
+    else:
+        v_str = str(v)
+    print(f"DEV_{k.upper()}={shlex.quote(v_str)}")
+PY
+)"
+
+SRC_DIR="$WORKDIR/src-${DEV_SOURCE_GROUP}"
+OUT_DIR="$MAOWRT_ROOT/output/${DEV_SLUG}"
+BUILD_DATE="$(date +'%Y.%m.%d')"
+BUILD_STAMP="$(date +'%Y.%m.%d-%H%M')"
+MAOWRT_VER="v${BUILD_DATE}"
+
+echo "=================================================================="
+echo " MaoWrt Builder :: ${DEV_NAME} (${DEV_SLUG})"
+echo " Source Group   :: ${DEV_SOURCE_GROUP} -> ${SRC_DIR}"
+echo " Repo / Branch  :: ${DEV_REPO} @ ${DEV_BRANCH} (${DEV_COMMIT:-HEAD})"
+echo " Profile        :: ${DEV_TARGET}/${DEV_SUBTARGET} :: ${DEV_DEVICE_PROFILE}"
+echo " USB Lite       :: ${DEV_USB_LITE}"
+echo "=================================================================="
+
+# Optional disk cleanup of other source groups when free space on WORKDIR < 38 GiB
+FREE_KB="$(df -Pk "$WORKDIR" | awk 'NR==2 {print $4}')"
+FREE_GIB="$((FREE_KB / 1024 / 1024))"
+echo "[DISK] Available on $WORKDIR: ${FREE_GIB} GiB"
+if [ "$CLEAN_OTHER" = "1" ] || [ "$FREE_GIB" -lt 26 ]; then
+  for d in "$WORKDIR"/src-*; do
+    [ -d "$d" ] || continue
+    if [ "$d" != "$SRC_DIR" ]; then
+      echo "[DISK] Freeing space from inactive source tree: $d"
+      rm -rf "$d"
+    fi
+  done
+  FREE_KB="$(df -Pk "$WORKDIR" | awk 'NR==2 {print $4}')"
+  echo "[DISK] Available after cleanup: $((FREE_KB / 1024 / 1024)) GiB"
+fi
+
+# 1. Clone or update upstream OpenWrt/ImmortalWrt source tree
+if [ ! -d "$SRC_DIR/.git" ]; then
+  echo "[1/7] Cloning ${DEV_REPO} (${DEV_BRANCH})..."
+  git clone --branch "$DEV_BRANCH" --single-branch --filter=blob:none "$DEV_REPO" "$SRC_DIR"
+else
+  echo "[1/7] Reusing existing source tree ${SRC_DIR}..."
+  git -C "$SRC_DIR" checkout -- target/linux package/emortal package/boot feeds.conf.default include/ 2>/dev/null || true
+fi
+
+if [ -n "$DEV_COMMIT" ]; then
+  CURRENT_HEAD="$(git -C "$SRC_DIR" rev-parse HEAD)"
+  if [ "$CURRENT_HEAD" != "$DEV_COMMIT" ]; then
+    git -C "$SRC_DIR" fetch --filter=blob:none origin "$DEV_COMMIT"
+    git -C "$SRC_DIR" checkout --detach "$DEV_COMMIT"
+  fi
+fi
+SRC_REV="$(git -C "$SRC_DIR" rev-parse --short=9 HEAD)"
+echo "[SOURCE] Checked out revision: ${SRC_REV}"
+
+# Link shared persistent dl/ directory AFTER preserving any git-tracked proprietary SDK tarballs in dl/
+if [ -d "$SRC_DIR/dl" ] && [ ! -L "$SRC_DIR/dl" ]; then
+  cp -a "$SRC_DIR/dl/." "$DL_CACHE_DIR/" 2>/dev/null || true
+  rm -rf "$SRC_DIR/dl"
+fi
+if [ ! -L "$SRC_DIR/dl" ]; then
+  ln -s "$DL_CACHE_DIR" "$SRC_DIR/dl"
+fi
+if git -C "$SRC_DIR" ls-tree -d HEAD dl >/dev/null 2>&1; then
+  rm -rf /tmp/maowrt-git-dl
+  mkdir -p /tmp/maowrt-git-dl
+  if git -C "$SRC_DIR" archive HEAD dl 2>/dev/null | tar -x -C /tmp/maowrt-git-dl 2>/dev/null; then
+    [ -d /tmp/maowrt-git-dl/dl ] && cp -an /tmp/maowrt-git-dl/dl/. "$DL_CACHE_DIR/" 2>/dev/null || true
+  fi
+  rm -rf /tmp/maowrt-git-dl
+fi
+
+# 2. Configure feeds (add official iStore feed) & update/install feeds
+cd "$SRC_DIR"
+if [ "$SKIP_FEEDS" = "1" ] && [ -d "$SRC_DIR/feeds/packages" ] && [ -d "$SRC_DIR/package/maofan/luci-theme-maofan" ]; then
+  echo "[2/7 & 3/7] SKIP_FEEDS=1: Reusing already-prepared feeds & MaoFan packages..."
+else
+  echo "[2/7] Updating & installing feeds (including iStore)..."
+  grep -q '^src-git istore ' feeds.conf.default || \
+    echo 'src-git istore https://github.com/linkease/istore.git;main' >> feeds.conf.default
+
+  ./scripts/feeds update -a
+  if [ -f feeds/packages/lang/rust/Makefile ]; then
+    sed -i 's/ci-llvm=true/ci-llvm=false/g' feeds/packages/lang/rust/Makefile || true
+  fi
+  ./scripts/feeds install -a
+
+  # Backport luci-app-filemanager from upstream LuCI if missing in current branch's LuCI feed
+  if [ ! -d feeds/luci/applications/luci-app-filemanager ] && [ ! -d package/luci-app-filemanager ]; then
+    echo "[FEEDS] Fetching lightweight luci-app-filemanager from upstream openwrt/luci..."
+    rm -rf /tmp/luci-filemanager-sparse
+    git clone --depth=1 --filter=blob:none --sparse https://github.com/openwrt/luci.git /tmp/luci-filemanager-sparse
+    git -C /tmp/luci-filemanager-sparse sparse-checkout set applications/luci-app-filemanager
+    cp -a /tmp/luci-filemanager-sparse/applications/luci-app-filemanager package/luci-app-filemanager
+    rm -rf /tmp/luci-filemanager-sparse
+  fi
+
+  # 3. Integrate latest MaoFan Core Ecosystem (Theme + Dashboard + STUN + Gateway + Quark Lite)
+  echo "[3/7] Pulling latest MaoFan Core Ecosystem packages..."
+  rm -rf package/maofan /tmp/maofan-pkgs
+  mkdir -p package/maofan /tmp/maofan-pkgs
+
+  git clone --depth=1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-pkgs/luci-theme-maofan
+  cp -a /tmp/maofan-pkgs/luci-theme-maofan/packages/luci-theme-maofan package/maofan/
+  cp -a /tmp/maofan-pkgs/luci-theme-maofan/packages/luci-app-maofan package/maofan/
+  cp -a /tmp/maofan-pkgs/luci-theme-maofan/packages/maofan-data package/maofan/
+  cp -a /tmp/maofan-pkgs/luci-theme-maofan/packages/maofan-stun package/maofan/
+
+  git clone --depth=1 https://github.com/huladabang/luci-app-device-gateway.git /tmp/maofan-pkgs/luci-app-device-gateway
+  cp -a /tmp/maofan-pkgs/luci-app-device-gateway package/maofan/luci-app-device-gateway
+
+  git clone --depth=1 https://github.com/huladabang/openlist-quark-lite.git /tmp/maofan-pkgs/openlist-quark-lite
+  cp -a /tmp/maofan-pkgs/openlist-quark-lite/quark-webdav-lite package/maofan/quark-webdav-lite
+
+  rm -rf /tmp/maofan-pkgs
+fi
+
+# Ensure Tokisaki-Galaxy/luci-app-tailscale-community is integrated without colliding with upstream feeds
+if [ -d feeds/luci/applications/luci-app-tailscale-community ]; then
+  echo "[FEEDS] Using upstream feeds/luci/applications/luci-app-tailscale-community..."
+  rm -rf package/custom/luci-app-tailscale-community
+  [ -L package/feeds/luci/luci-app-tailscale-community ] || ./scripts/feeds install luci-app-tailscale-community
+elif [ ! -d package/custom/luci-app-tailscale-community ] || ! grep -q '^PKG_VERSION:=' package/custom/luci-app-tailscale-community/Makefile; then
+  echo "[FEEDS] Cloning Tokisaki-Galaxy/luci-app-tailscale-community (master) -> package/custom/luci-app-tailscale-community..."
+  rm -rf /tmp/luci-tailscale-community package/custom/luci-app-tailscale-community
+  git clone --depth=1 --branch master https://github.com/Tokisaki-Galaxy/luci-app-tailscale-community.git /tmp/luci-tailscale-community
+  TS_EPOCH="$(git -C /tmp/luci-tailscale-community log -1 --format=%ct)"
+  TS_SHA="$(git -C /tmp/luci-tailscale-community rev-parse --short=7 HEAD)"
+  TS_VER="$(date -u -d "@${TS_EPOCH}" +'%Y.%m.%d')~${TS_SHA}"
+  mkdir -p package/custom
+  cp -a /tmp/luci-tailscale-community/luci-app-tailscale-community package/custom/luci-app-tailscale-community
+  sed -i "/^LUCI_PKGARCH:=all/a PKG_VERSION:=${TS_VER}\nPKG_RELEASE:=1\nPKG_BUILD_DEPENDS:=luci-base/host" package/custom/luci-app-tailscale-community/Makefile
+  rm -rf /tmp/luci-tailscale-community
+fi
+
+# 4. Apply targeted upstream slimming & device cleanups
+echo "[4/7] Applying MaoWrt slimming & platform fixups..."
+# Remove dead +e2fsprogs and +kmod-usb-storage-extras dependencies from emortal/automount
+if [ -f package/emortal/automount/Makefile ]; then
+  sed -i '/+e2fsprogs/d; /kmod-usb-storage-extras/d' package/emortal/automount/Makefile
+fi
+
+# Remove unnecessary +kmod-fs-btrfs dependency from 237's luci-app-turboacc-mtk (~1MB saved)
+if [ -f package/mtk/applications/luci-app-turboacc-mtk/Makefile ]; then
+  sed -i 's/+kmod-fs-btrfs //g' package/mtk/applications/luci-app-turboacc-mtk/Makefile
+fi
+
+# On 237 openwrt-24.10-6.6, apply Oray X1 Pro board support, clean conflicting open-source mt76 packages,
+# and fix TR3000/X1Pro nand_do_upgrade in platform.sh
+if [ "$DEV_SOURCE_GROUP" = "237-2410-6.6" ] && [ -f target/linux/mediatek/image/filogic.mk ]; then
+  python3 "$MAOWRT_ROOT/patches/237-2410-6.6/apply_237_fixes.py" "$MAOWRT_ROOT"
+fi
+
+# 7DR7299 CPU frequency display polish
+if [ "$DEV_SLUG" = "7dr7299" ] && [ -f package/emortal/autocore/files/generic/cpuinfo ]; then
+  grep -q 'filogic_a73' package/emortal/autocore/files/generic/cpuinfo || \
+    sed -i '/"mediatek"\/\*|"mvebu"\/\*)/i "mediatek/filogic_a73")\n\tcpu_freq="1.8GHz" ;;' \
+      package/emortal/autocore/files/generic/cpuinfo
+fi
+
+# Base-files LAN IP 192.168.6.1 & empty initial root password
+sed -i 's/192\.168\.[0-9]*\.[0-9]*/192.168.6.1/g' package/base-files/files/bin/config_generate
+sed -i -E 's|^root:[^:]*:|root::|' package/base-files/files/etc/shadow
+
+# Default Wi-Fi SSIDs -> MaoWrt-2.4G / MaoWrt-5G (/ MaoWrt-6G), open by default:
+# 1) 237 proprietary mtwifi-cfg (MT7981 / MT7986 / MT7988+MT7992)
+if [ -f package/mtk/applications/mtwifi-cfg/files/mtwifi.sh ]; then
+  sed -i \
+    -e 's/ImmortalWrt-2\.4G/MaoWrt-2.4G/g' \
+    -e 's/ImmortalWrt-5G/MaoWrt-5G/g' \
+    -e 's/ImmortalWrt-6G/MaoWrt-6G/g' \
+    -e 's/OpenWrt-2\.4G/MaoWrt-2.4G/g' \
+    -e 's/OpenWrt-5G/MaoWrt-5G/g' \
+    package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
+fi
+# 2) Mainline mac80211 wifi-scripts (immortalwrt/master MT7987+MT7992)
+if [ -f package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc ]; then
+  python3 - <<'PY'
+from pathlib import Path
+p = Path("package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc")
+txt = p.read_text(encoding="utf-8")
+new_expr = 'band_name == "2g" ? "MaoWrt-2.4G" : (band_name == "5g" ? "MaoWrt-5G" : (band_name == "6g" ? "MaoWrt-6G" : "MaoWrt"))'
+for old_lit in ['"ImmortalWrt"', '"OpenWrt"']:
+    target = f"defaults?.ssid || {old_lit}"
+    if target in txt:
+        txt = txt.replace(target, f"defaults?.ssid || ({new_expr})")
+p.write_text(txt, encoding="utf-8")
+PY
+fi
+
+# Inject custom files/ (99-maowrt-defaults, banner, release branding, USB WAN hotplug)
+rm -rf "$SRC_DIR/files"
+mkdir -p "$SRC_DIR/files/etc/uci-defaults"
+cp -a "$MAOWRT_ROOT/files/etc/uci-defaults/99-maowrt-defaults" "$SRC_DIR/files/etc/uci-defaults/99-maowrt-defaults"
+chmod 0755 "$SRC_DIR/files/etc/uci-defaults/99-maowrt-defaults"
+
+if [ "$DEV_USB_LITE" = "1" ]; then
+  mkdir -p "$SRC_DIR/files/etc/hotplug.d/net"
+  cp -a "$MAOWRT_ROOT/files/etc/hotplug.d/net/99-maowrt-usbwan" "$SRC_DIR/files/etc/hotplug.d/net/99-maowrt-usbwan"
+  chmod 0755 "$SRC_DIR/files/etc/hotplug.d/net/99-maowrt-usbwan"
+fi
+
+cat > "$SRC_DIR/files/etc/banner" <<EOF
+  __  __             __        __     _
+ |  \/  | __ _  ___  \ \      / /_ __| |_
+ | |\/| |/ _\` |/ _ \  \ \ /\ / /| '__| __|
+ | |  | | (_| | (_) |  \ V  V / | |  | |_
+ |_|  |_|\__,_|\___/    \_/\_/  |_|   \__|
+ -----------------------------------------------------
+  MaoWrt ${MAOWRT_VER} (${DEV_NAME} · ${SRC_REV})
+  Build Date : ${BUILD_STAMP} (Asia/Shanghai)
+  Powered by : 猫点饭 https://mao.fan
+ -----------------------------------------------------
+EOF
+
+cat > "$SRC_DIR/files/etc/uci-defaults/98-maowrt-release" <<EOF
+#!/bin/sh
+if [ -f /etc/openwrt_release ]; then
+	sed -i "s|^DISTRIB_ID=.*|DISTRIB_ID='MaoWrt'|" /etc/openwrt_release
+	sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='MaoWrt ${MAOWRT_VER} (${SRC_REV} · mao.fan)'|" /etc/openwrt_release
+fi
+if [ -f /usr/lib/os-release ]; then
+	sed -i 's|^NAME=.*|NAME="MaoWrt"|' /usr/lib/os-release
+	sed -i 's|^PRETTY_NAME=.*|PRETTY_NAME="MaoWrt ${MAOWRT_VER} (mao.fan)"|' /usr/lib/os-release
+fi
+exit 0
+EOF
+chmod 0755 "$SRC_DIR/files/etc/uci-defaults/98-maowrt-release"
+
+# 5. Compose layered .config
+echo "[5/7] Composing layered .config..."
+rm -f .config
+if [ -n "$DEV_BASE_DEFCONFIG" ] && [ -f "$DEV_BASE_DEFCONFIG" ]; then
+  # Strip multi-profile target lines, proxy bloat, and ip-tiny from upstream defconfig before applying single-device layers
+  grep -vE '^(CONFIG_TARGET_mediatek|CONFIG_TARGET_MULTI_PROFILE|CONFIG_TARGET_PER_DEVICE_ROOTFS|CONFIG_TARGET_DEVICE_|CONFIG_PACKAGE_luci-app-ssr-plus|CONFIG_PACKAGE_luci-app-passwall|CONFIG_PACKAGE_luci-app-vssr|CONFIG_PACKAGE_luci-app-wrtbwmon|CONFIG_PACKAGE_tcpdump|CONFIG_PACKAGE_ip-tiny)' \
+    "$DEV_BASE_DEFCONFIG" > .config
+else
+  touch .config
+fi
+
+cat "$MAOWRT_ROOT/$DEV_DEVICE_CONFIG" >> .config
+cat "$MAOWRT_ROOT/$DEV_PLATFORM_CONFIG" >> .config
+cat "$MAOWRT_ROOT/configs/common.config" >> .config
+if [ "$DEV_USB_LITE" = "1" ]; then
+  cat "$MAOWRT_ROOT/configs/usb-lite.config" >> .config
+else
+  cat "$MAOWRT_ROOT/configs/no-usb.config" >> .config
+fi
+
+# Enable host ccache, external Go bootstrap (required on linux/arm64 & speeds up x86_64 CI), & fast CDN localmirror
+mkdir -p "$WORKDIR/.gocache"
+cat >> .config <<EOF
+CONFIG_CCACHE=y
+CONFIG_DEVEL=y
+CONFIG_LOCALMIRROR="https://sources.cdn.openwrt.org"
+CONFIG_GOLANG_BUILD_CACHE_DIR="${WORKDIR}/.gocache"
+EOF
+if [ -x /usr/local/go/bin/go ]; then
+  echo 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/usr/local/go"' >> .config
+elif command -v go >/dev/null 2>&1; then
+  echo "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$(go env GOROOT)\"" >> .config
+fi
+
+make defconfig
+
+# Re-apply explicit exclusions once more in case any default dependency selected an unwanted tool, then finalize defconfig
+cat "$MAOWRT_ROOT/configs/common.config" >> .config
+if [ "$DEV_USB_LITE" = "1" ]; then
+  cat "$MAOWRT_ROOT/configs/usb-lite.config" >> .config
+else
+  cat "$MAOWRT_ROOT/configs/no-usb.config" >> .config
+fi
+make defconfig
+
+echo "[PRE-CHECK] Verifying target & key packages in resolved .config..."
+grep -E "^CONFIG_TARGET_.*DEVICE_${DEV_DEVICE_PROFILE}=y$" .config
+for req in luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-device-gateway quark-webdav-lite luci-app-store tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn ip-full kmod-tun; do
+  if ! grep -q "^CONFIG_PACKAGE_${req}=y$" .config; then
+    echo "[FATAL] Required package CONFIG_PACKAGE_${req}=y was not resolved in .config!" >&2
+    exit 1
+  fi
+done
+for ban in luci-app-openclash luci-app-passwall luci-app-homeproxy luci-app-ssr-plus luci-app-daed ruby ip-tiny; do
+  if grep -q "^CONFIG_PACKAGE_${ban}=y$" .config; then
+    echo "[FATAL] Banned/conflicting package CONFIG_PACKAGE_${ban}=y found in .config!" >&2
+    exit 1
+  fi
+done
+
+# 6. Download sources & compile firmware
+echo "[6/7] Downloading package tarballs to persistent dl/..."
+make download -j8
+find "$DL_CACHE_DIR" -maxdepth 1 -type f -size 0 -print -delete || true
+
+echo "[6/7] Cleaning target rootfs staging & MTK chipset drivers for clean profile switch..."
+rm -rf "$SRC_DIR"/staging_dir/target-*/root-* "$SRC_DIR"/build_dir/target-*/root-* "$SRC_DIR"/bin/targets/*
+if [ -d "$SRC_DIR/package/mtk/drivers" ]; then
+  for mtk_drv in mt_wifi warp conninfra wifi-profile; do
+    [ -d "$SRC_DIR/package/mtk/drivers/$mtk_drv" ] && make "package/mtk/drivers/$mtk_drv/clean" >/dev/null 2>&1 || true
+  done
+fi
+[ -d "$SRC_DIR/package/mtk/applications/mtwifi-cfg" ] && make "package/mtk/applications/mtwifi-cfg/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/network/config/wifi-scripts" ] && make "package/network/config/wifi-scripts/clean" >/dev/null 2>&1 || true
+
+echo "[6/7] Compiling MaoWrt for ${DEV_NAME} with $(nproc) threads..."
+export CCACHE_DIR
+export PATH="$SRC_DIR/staging_dir/hostpkg/bin:$SRC_DIR/staging_dir/host/bin:$PATH"
+if ! make -j"$(nproc)"; then
+  echo "[RETRY] Multi-threaded compile hit an error; retrying single-threaded with V=s..."
+  make -j1 V=s
+fi
+
+# 7. Collect artifacts & run strict self-check report
+echo "[7/7] Collecting firmware artifacts & running compliance self-check..."
+BIN_DIR="$SRC_DIR/bin/targets/${DEV_TARGET}/${DEV_SUBTARGET}"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+
+find "$BIN_DIR" -maxdepth 1 -type f \
+  \( -name "*${DEV_DEVICE_PROFILE}*" -o -name "sha256sums" -o -name "profiles.json" -o -name "version.buildinfo" \) \
+  -exec cp -f {} "$OUT_DIR/" \;
+cp -f "$SRC_DIR/.config" "$OUT_DIR/build.config"
+
+# Locate raw rootfs squashfs & kernel image in build_dir for exact partition sizing
+KDIR="$(find "$SRC_DIR/build_dir/target-"* -maxdepth 2 -type d -name "linux-${DEV_TARGET}_${DEV_SUBTARGET}" | head -n1 || true)"
+ROOTFS_SQFS=""
+KERNEL_BIN=""
+if [ -n "$KDIR" ]; then
+  ROOTFS_SQFS="$(find "$KDIR" -maxdepth 2 -name "root.squashfs*" | sort | head -n1 || true)"
+  KERNEL_BIN="$(find "$KDIR" -maxdepth 1 -name "*${DEV_DEVICE_PROFILE}*-kernel.bin" | head -n1 || true)"
+fi
+
+python3 "$MAOWRT_ROOT/scripts/verify_build.py" \
+  --devices-json "$DEVICES_JSON" \
+  --slug "$DEV_SLUG" \
+  --output-dir "$OUT_DIR" \
+  --rootfs-squashfs "$ROOTFS_SQFS" \
+  --kernel-bin "$KERNEL_BIN"
+
+(cd "$OUT_DIR" && shasum -a 256 * > SHA256SUMS.txt 2>/dev/null || sha256sum * > SHA256SUMS.txt)
+echo "[DONE] Artifacts & self-check report saved to: $OUT_DIR"

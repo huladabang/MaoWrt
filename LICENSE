@@ -1,0 +1,11 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+Copyright (C) 2026 MaoWrt Project / 猫点饭 (https://mao.fan)
+
+This firmware build engineering repository and its build scripts, device trees,
+and OpenWrt/ImmortalWrt configuration layers are distributed under the terms
+of the GNU General Public License version 2 (GPL-2.0), consistent with upstream
+OpenWrt, ImmortalWrt, and Linux kernel licensing.
+
+Full license text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
