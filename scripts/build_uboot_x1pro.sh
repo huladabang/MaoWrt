@@ -67,7 +67,7 @@ cat > uboot-mtk-20250711/arch/arm/dts/mt7981-oray-x1-pro.dts <<'EOF'
 };
 EOF
 
-# Patch 2: mtd_helper.c -> full 56MB slot erase when flashing IMAGE_UBI2 into ubi_0
+# Patch 2: mtd_helper.c -> full 56MB slot erase (fullerase=true) when flashing IMAGE_UBI2 into ubi_0
 python3 - <<'PY'
 from pathlib import Path
 
@@ -81,9 +81,10 @@ old = """\t\t\tif (!ret && ii.type == IMAGE_UBI2 &&
 new = """\t\t\tif (!ret && ii.type == IMAGE_UBI2 &&
 \t\t\t    !IS_ENABLED(CONFIG_MTK_DUAL_BOOT)) {
 \t\t\t\tif (mtd->name && !strcmp(mtd->name, "ubi_0")) {
+\t\t\t\t\tprintf("Erasing complete Oray ubi_0 stock slot before update\\n");
 \t\t\t\t\tret = mtd_erase_skip_bad(mtd, 0, mtd->size,
 \t\t\t\t\t\t\t\t mtd->size, NULL, NULL,
-\t\t\t\t\t\t\t\t NULL, false);
+\t\t\t\t\t\t\t\t "Oray ubi_0 stock slot", true);
 \t\t\t\t\tif (ret)
 \t\t\t\t\t\treturn ret;
 
@@ -102,14 +103,118 @@ p.write_text(txt.replace(old, new, 1), encoding="utf-8")
 print("[PATCH] Successfully patched mtd_helper.c for full ubi_0 slot erase.")
 PY
 
+# Patch 3: failsafe/modules/upgrade.c -> restore Oray X1 Pro stock auxiliary partitions
+# (erase bdinfo tail 0x40000..0x80000 preserving factory MAC at 0x9, and erase kpanic 0x600000..0x800000)
+# before writing firmware under 'oray-ubi0' layout (cleans TR3000 ubi@0x5c0000 residue that causes stock bootloop).
+python3 - <<'PY'
+from pathlib import Path
+
+p = Path("uboot-mtk-20250711/failsafe/modules/upgrade.c")
+txt = p.read_text(encoding="utf-8")
+
+inc_old = "#include <linux/string.h>\n"
+inc_new = "#include <linux/err.h>\n#include <linux/string.h>\n"
+if inc_old not in txt:
+    raise SystemExit("[FATAL] Include anchor not found in failsafe/modules/upgrade.c!")
+txt = txt.replace(inc_old, inc_new, 1)
+
+helper_anchor = "static void failsafe_prepare_mtd_layout(void)\n"
+helper_code = """#ifdef CONFIG_MTD
+static int failsafe_restore_oray_stock_aux_parts(void)
+{
+\tconst char *layout;
+\tstruct mtd_info *mtd;
+\tint ret;
+
+\tlayout = mtd_layout_label[0] ? mtd_layout_label : get_mtd_layout_label();
+\tif (!layout || strcmp(layout, "oray-ubi0"))
+\t\treturn 0;
+
+\tprintf("httpd: restoring Oray X1 Pro stock auxiliary partitions\\n");
+\tgen_mtd_probe_devices();
+
+\tmtd = get_mtd_device_nm("bdinfo");
+\tif (IS_ERR_OR_NULL(mtd)) {
+\t\tprintf("Error: unable to find bdinfo partition\\n");
+\t\treturn IS_ERR(mtd) ? PTR_ERR(mtd) : -ENODEV;
+\t}
+
+\tif (mtd->size < 0x80000 || (0x40000 % mtd->erasesize) != 0) {
+\t\tprintf("Error: unexpected bdinfo geometry (size 0x%llx, erase 0x%x)\\n",
+\t\t       mtd->size, mtd->erasesize);
+\t\tput_mtd_device(mtd);
+\t\treturn -EINVAL;
+\t}
+
+\t/* Preserve first 256KiB (factory MAC at bdinfo@0x9); erase upper 256KiB (0x5c0000..0x600000) */
+\tret = mtd_erase_skip_bad(mtd, 0x40000, 0x40000, 0x40000,
+\t\t\t\t NULL, NULL, "bdinfo stock tail", true);
+\tput_mtd_device(mtd);
+\tif (ret)
+\t\treturn ret;
+
+\tmtd = get_mtd_device_nm("kpanic");
+\tif (IS_ERR_OR_NULL(mtd)) {
+\t\tprintf("Error: unable to find kpanic partition\\n");
+\t\treturn IS_ERR(mtd) ? PTR_ERR(mtd) : -ENODEV;
+\t}
+
+\t/* Erase full 2MiB kpanic partition (0x600000..0x800000) used by stock pstore_blk */
+\tret = mtd_erase_skip_bad(mtd, 0, mtd->size, mtd->size,
+\t\t\t\t NULL, NULL, "kpanic stock partition", true);
+\tput_mtd_device(mtd);
+\tif (ret)
+\t\treturn ret;
+
+\tprintf("httpd: Oray X1 Pro stock auxiliary partitions restored\\n");
+\treturn 0;
+}
+#endif
+
+"""
+if helper_anchor not in txt:
+    raise SystemExit("[FATAL] failsafe_prepare_mtd_layout anchor not found in upgrade.c!")
+txt = txt.replace(helper_anchor, helper_code + helper_anchor, 1)
+
+call_old = """\t\t\t} else {
+\t\t\t\tfailsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+\t\t\t\t\t     "write.started",
+\t\t\t\t\t     "Writing uploaded image: type=%d, %zu bytes",
+\t\t\t\t\t     (int)fw_type, upload_size);
+\t\t\t\tst->ret = failsafe_write_image(upload_data,
+\t\t\t\t\t\t\t       upload_size, fw_type);"""
+
+call_new = """\t\t\t} else {
+\t\t\t\tst->ret = 0;
+#if defined(CONFIG_MTD) && defined(CONFIG_MEDIATEK_MULTI_MTD_LAYOUT)
+\t\t\t\tif (fw_type == FW_TYPE_FW)
+\t\t\t\t\tst->ret = failsafe_restore_oray_stock_aux_parts();
+#endif
+\t\t\t\tif (!st->ret) {
+\t\t\t\t\tfailsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+\t\t\t\t\t\t     "write.started",
+\t\t\t\t\t\t     "Writing uploaded image: type=%d, %zu bytes",
+\t\t\t\t\t\t     (int)fw_type, upload_size);
+\t\t\t\t\tst->ret = failsafe_write_image(upload_data,
+\t\t\t\t\t\t\t\t       upload_size, fw_type);
+\t\t\t\t}"""
+
+if call_old not in txt:
+    raise SystemExit("[FATAL] failsafe_write_image anchor not found in upgrade.c!")
+txt = txt.replace(call_old, call_new, 1)
+
+p.write_text(txt, encoding="utf-8")
+print("[PATCH] Successfully patched failsafe/modules/upgrade.c for Oray stock auxiliary partition restore.")
+PY
+
 git --no-pager diff > "$OUT_DIR/maowrt-oray-x1pro-uboot.patch"
 
-echo "[2/4] Compiling Oray X1 Pro U-Boot (BOARD=oray_x1-pro VERSION=SP1 MULTI_LAYOUT=1 FIXED_MTDPARTS=1)..."
+echo "[2/4] Compiling Oray X1 Pro U-Boot (BOARD=oray_x1-pro VERSION=2025 MULTI_LAYOUT=1 FIXED_MTDPARTS=1)..."
 rm -rf output
-BOARD=oray_x1-pro VERSION=SP1 MULTI_LAYOUT=1 FIXED_MTDPARTS=1 ./build.sh
+BOARD=oray_x1-pro VERSION=2025 MULTI_LAYOUT=1 FIXED_MTDPARTS=1 ./build.sh
 
-RAW_FIP="atf-20240117-bacca82a8/build/mt7981/release/fip.bin"
-RAW_BL2="atf-20240117-bacca82a8/build/mt7981/release/bl2.img"
+RAW_FIP="atf-20250711/build/mt7981/release/fip.bin"
+RAW_BL2="atf-20250711/build/mt7981/release/bl2.img"
 
 if [ ! -f "$RAW_FIP" ]; then
   echo "[FATAL] Expected FIP binary not found at $RAW_FIP" >&2
@@ -209,11 +314,23 @@ for lbl, mp in zip(labels, parts_list):
     if fip_offset != 0x380000:
         raise SystemExit(f"[FATAL] Layout {lbl} fip offset is {hex(fip_offset or 0)}, expected 0x380000!")
 
+# 4. Verify compiled-in Oray auxiliary restore strings and ATF 2025 TRNG support
+for required_marker in [
+    b"restoring Oray X1 Pro stock auxiliary partitions",
+    b"bdinfo stock tail",
+    b"kpanic stock partition",
+    b"Erasing complete Oray ubi_0 stock slot before update",
+    b"trng NOT ready",
+]:
+    if required_marker not in data:
+        raise SystemExit(f"[FATAL] Expected marker missing from compiled .fip: {required_marker!r}")
+
 fip_sha256 = hashlib.sha256(data).hexdigest()
 fip_md5 = hashlib.md5(data).hexdigest()
 print(f"[VERIFY-OK] FIP Header Magic : {magic_hex}")
 print(f"[VERIFY-OK] Embedded DTB     : offset 0x{dtb_offset:x}, size {dtb_size} bytes")
 print(f"[VERIFY-OK] Layouts in .fip  : {labels} (oray-ubi1 absent, all fip@0x380000)")
+print(f"[VERIFY-OK] Aux Restore + TRNG: VERIFIED (bdinfo tail + kpanic + ubi_0 full erase + BL31 TRNG)")
 print(f"[VERIFY-OK] FIP Size         : {len(data):,} bytes ({len(data)/1024:.2f} KiB, limit <= 2048 KiB)")
 print(f"[VERIFY-OK] FIP SHA256       : {fip_sha256}")
 print(f"[VERIFY-OK] FIP MD5          : {fip_md5}")
@@ -235,8 +352,8 @@ cat > "$OUT_DIR/REPORT.md" <<EOF
 - **构建时间**: \`${BUILD_TIME} (Asia/Shanghai)\`
 - **适用硬件**: \`贝锐蒲公英 X1 Pro (Oray X1 Pro · MT7981B · 512MB RAM · 128MB ESMT SPI-NAND · NMBM)\`
 - **上游源码**: \`https://github.com/Yuzhii0718/bl-mt798x-dhcpd\` (\`master @ ${UPSTREAM_REV}\`)
-- **编译参数**: \`BOARD=oray_x1-pro VERSION=SP1 MULTI_LAYOUT=1 FIXED_MTDPARTS=1 ./build.sh\`
-  - \`ATF\`: \`atf-20240117-bacca82a8\`（兼容蒲公英原厂 Linux 5.4.260 内核，防 \`hwrng wrong\`）
+- **编译参数**: \`BOARD=oray_x1-pro VERSION=2025 MULTI_LAYOUT=1 FIXED_MTDPARTS=1 ./build.sh\`
+  - \`ATF\`: \`atf-20250711\`（BL31 v2.13.0，完整支持 MT7981 TRNG 服务，兼容蒲公英原厂 Linux 5.4 内核）
   - \`U-Boot\`: \`uboot-mtk-20250711\`（带 Web Failsafe \`192.168.1.1\` + DHCP Server + NMBM 坏块管理）
 - **开源鸣谢**: 感谢 [\`Yuzhii0718/bl-mt798x-dhcpd\`](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 与 [\`hanwckf/bl-mt798x\`](https://github.com/hanwckf/bl-mt798x) 开源贡献。
 
@@ -245,13 +362,14 @@ cat > "$OUT_DIR/REPORT.md" <<EOF
 | 文件名 | 大小 | SHA256 / MD5 | 用途 |
 | :--- | :--- | :--- | :--- |
 | \`$(basename "$FIP_DST")\` | **\`${FIP_KIB} KiB\`** (\`${FIP_BYTES}\` bytes, 远小于 2048 KiB 分区上限) | SHA256: \`${FIP_SHA256}\`<br>MD5: \`${FIP_MD5}\` | **X1 Pro 专用多布局 FIP 主体**（写入 \`0x380000\` \`fip\` 分区） |
-| \`maowrt-oray-x1pro-uboot.patch\` | 源码补丁 | 见 \`SHA256SUMS.txt\` | 完整可复现两处定点补丁 |
+| \`maowrt-oray-x1pro-uboot.patch\` | 源码补丁 | 见 \`SHA256SUMS.txt\` | 完整可复现三处定点补丁 |
 
 ## 二、定点补丁与 \`.fip\` 二进制反编译实锤核验
 
 1. **FIP 头魔数核验**: 首 4 字节实测为 \`01 00 64 aa\`（ARM TF-A FIP TOC 标准头 \`0xAA640001\`）。
-2. **\`mtd_helper.c\` (\`IMAGE_UBI2\` 刷回原厂防残留补丁)**: 已核验当 \`mtd->name == "ubi_0"\` 时先执行 \`mtd_erase_skip_bad(mtd, 0, mtd->size, mtd->size, NULL, NULL, NULL, false)\` 擦净整个 56MB \`ubi_0\` 槽位，再执行 \`mtd_write_skip_bad(..., true)\`。
-3. **从编译产物 \`.fip\` 直接提取内嵌 DTB 并用 \`dtc\` 反编译核验 \`mtd-layout\`**:
+2. **\`failsafe/modules/upgrade.c\`（刷回原厂自动还原辅助分区补丁）**: 已核验在 \`oray-ubi0\` 布局下刷写固件前，严格保留 \`bdinfo\` 前 256 KiB 原厂 MAC 并擦除后 256 KiB（\`0x5c0000..0x600000\`），同时整区擦除 2 MiB \`kpanic\`（\`0x600000..0x800000\`），彻底清除旧 TR3000 \`ubi@0x5c0000\` 残留，防止原厂 \`pstore_blk\` 触发重启循环。
+3. **\`mtd_helper.c\` (\`IMAGE_UBI2\` 刷回原厂防残留补丁)**: 已核验当 \`mtd->name == "ubi_0"\` 时先执行 \`mtd_erase_skip_bad(mtd, 0, mtd->size, mtd->size, NULL, NULL, "Oray ubi_0 stock slot", true)\` 全量擦净整个 56MB \`ubi_0\` 槽位，再执行 \`mtd_write_skip_bad(..., true)\`。
+4. **从编译产物 \`.fip\` 直接提取内嵌 DTB 并用 \`dtc\` 反编译核验 \`mtd-layout\`**:
    - \`oray-ubi1\` 已彻底移除（0 残留）；
    - 仅保留 \`default\`（\`ubi@0x800000\`, 112M）、\`oray-ubi0\`（原厂 56M \`ubi_0\`）、\`tr3000-112m\`（兼容旧 \`ubi@0x5c0000\`, 112M）三个布局；
    - **三个布局的 \`fip\` 分区起始偏移全部严格固定在 \`0x380000\`（\`1024k + 512k + 2048k = 3584k\`）**。

@@ -4,6 +4,12 @@ permissions:
   contents: write
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/build_uboot_x1pro.sh'
+      - '.github/workflows/build-uboot-x1pro.yml'
   workflow_dispatch:
     inputs:
       publish_release:
@@ -47,7 +53,7 @@ jobs:
           retention-days: 30
 
       - name: Publish / Update uboot-oray-x1pro-sp1 Release
-        if: ${{ inputs.publish_release == true || inputs.publish_release == 'true' }}
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true || inputs.publish_release == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: uboot-oray-x1pro-sp1
