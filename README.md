@@ -24,7 +24,7 @@
 | **磊科 N30 Pro** | `netcore-n30-pro` (`n30pro`) | `MT7981B` · 512MB / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/netcore-n30-pro.md) |
 | **磊科 N60 Pro** | `netcore-n60-pro` (`n60pro`) | `MT7986A` · 512MB / 2GB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/netcore-n60-pro.md) |
 | **TP-LINK 7DR7299** | `7dr7299` (`7dr7299`) | `MT7988A` · 1GB / 128MB SPI-NAND | 237 `mt798x-mt799x-6.6-mtwifi`（闭源 Wi-Fi 7） | ✅ 启用 | [查看](docs/flash-guides/7dr7299.md) |
-| **腾达泰山 BE7200 Ultra** | `tenda-be7200-ultra` (`be7200ultra`) | `MT7987A` · 512MB / 128MB SPI-NAND | 官方 `immortalwrt/master`（Linux 6.18 `mt76` Wi-Fi 7） | 无 USB | [查看](docs/flash-guides/tenda-be7200-ultra.md) |
+| **腾达泰山 BE7200 Ultra** | `tenda-be7200-ultra` (`be7200ultra`) | `MT7987A` · 512MB / 128MB SPI-NAND | 237 `mt798x-mt799x-6.6-mtwifi`（闭源满血 Wi-Fi 7） | 无 USB | [查看](docs/flash-guides/tenda-be7200-ultra.md) |
 | **Cudy TR3000 (256MB 大闪存版)** | `cudy-tr3000-256m` (`tr3000-256m`) | `MT7981B` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/cudy-tr3000-256m.md) |
 | **小米 AX3000T** | `xiaomi-ax3000t` (`ax3000t`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/xiaomi-ax3000t.md) |
 | **新华三 H3C NX30 Pro** | `h3c-nx30-pro` (`nx30pro`) | `MT7981B` · 256MB / 512MB 自适应 / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/h3c-nx30-pro.md) |

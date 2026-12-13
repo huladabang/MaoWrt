@@ -1,19 +1,32 @@
-# 腾达泰山 BE7200 Ultra / BE12 Pro (MT7987A · Wi-Fi 7) — MaoWrt 刷机说明
+# 腾达泰山 BE7200 Ultra / BE12 Pro (MT7987A · 闭源满血 Wi-Fi 7) — MaoWrt 刷机说明
 
-- **适用硬件**：腾达泰山 BE7200 Ultra（海外/设备代号 `tenda_be12-pro`，MT7987A + MT7992E · 512MB RAM · 128MB SPI-NAND · 1×2.5G + 3×千兆）
-- **分区说明**：独立 `6 MiB` Kernel 分区 + `90 MiB` UBI 分区（主线 Linux 6.18 + `mt76` Wi-Fi 7 + Firewall4 硬件流卸载 & WED）
-- **前置条件**：已按教程备份原厂分区并刷入 `tenda_be12-pro` 适配 U-Boot。
+- **适用硬件**：腾达泰山 BE7200 Ultra（设备代号 `tenda_be12-pro`，MT7987A + MT7992E · 512MB RAM · 128MB SPI-NAND · 2×2.5G + 3×千兆）
+- **固件方案**：237 `mt798x-mt799x-6.6-mtwifi`（Linux 6.6 + 联发科闭源 `mt_wifi7` 160MHz 满血驱动 + 双 PPE HNAT v5 + `mt7992-wed` 无线硬件加速 + 双 2.5G 自适应）
+- **分区与引导优势**：**全程免刷第三方 U-Boot**（原生内嵌 16 字节 `God1` 引导头，完美匹配原厂 `6 MiB` Kernel + `90 MiB` UBI 布局，剩余可用空间 `~55 MiB`，0 变黑砖风险且完整保留原厂恢复页一键回官方能力）
 - **完整图文教程**：<https://mao.fan/article/495>
 
-## 一、刷入步骤
+## 一、压缩包文件说明（一站式配套）
 
-1. **U-Boot Web 恢复页面直刷**：
-   - 断电按住 `Reset` 键插电进入 U-Boot Web 页面（`http://192.168.1.1`），上传 `maowrt-*-tenda-be7200-ultra-squashfs-sysupgrade.bin` 刷入。
-2. **LuCI 在线升级**：
-   - 已在运行 ImmortalWrt `master`（`tenda_be12-pro`）或 MaoWrt 时，进入 `系统 → 备份与升级` 直接上传 `maowrt-*-tenda-be7200-ultra-squashfs-sysupgrade.bin` 升级（首次跨固件切换建议取消勾选「保留配置」）。
+1. `tenda_be12-pro-transition.bin`：**首次从腾达官方系统刷机专用过渡底包**（仅首次从官方固件刷机需要）。
+2. `maowrt-*-tenda-be7200-ultra-squashfs-sysupgrade.bin`：**MaoWrt 闭源 6.6 满血正式版固件**。
 
-## 二、默认登录与无线信息
+## 二、免刷 U-Boot 两步网页直刷步骤（首次从腾达原厂刷机）
 
-- **后台管理地址**：`http://192.168.6.1`（`root` / 初始密码为空）
-- **默认 Wi-Fi 名称**：`MaoWrt-2.4G` / `MaoWrt-5G`（初始开放无密码）
-- **软件包管理**：基于 ImmortalWrt 新一代 `apk` 包管理器，已预置国内高速智能镜像源。
+1. **第 1 步 — 进腾达原厂恢复模式刷入过渡固件**：
+   - 路由器断电，按住机身 `Reset` 键不放并插上电源，保持按住约 **8～10 秒**待指示灯闪烁后松手；
+   - 电脑网线连接路由器任意 LAN 口，将电脑网卡 IPv4 手动设为 `192.168.1.2`（子网掩码 `255.255.255.0`），浏览器访问 `http://192.168.1.1` 进入 `Tenda System Recovery Mode`；
+   - 选择上传压缩包内的 **`tenda_be12-pro-transition.bin`** 并等待约 2～3 分钟自动重启。
+2. **第 2 步 — 在过渡固件后台刷入 MaoWrt 正式版**：
+   - 将电脑网卡改回 **自动获取 IP（DHCP）**，登录过渡固件网页后台 → `系统 → 备份与升级`；
+   - **取消勾选「保留配置」**，上传 **`maowrt-*-tenda-be7200-ultra-squashfs-sysupgrade.bin`** 确认升级，等待约 1～2 分钟绿灯常亮即刷机完成！
+
+## 三、后续升级与一键退回腾达官方系统
+
+- **日常升级 / 开源版切闭源版**：已在运行 MaoWrt 或同分区 `tenda_be12-pro` OpenWrt/ImmortalWrt 时，无需再刷过渡包，直接在 `http://192.168.6.1` → `系统 → 备份与升级` 上传新版 `sysupgrade.bin` 即可（从旧开源 6.18 版首次切入闭源 6.6 版请取消勾选「保留配置」）。
+- **救砖 / 退回腾达官方固件**：由于全程未改动原厂 Bootloader，任何时候按住 `Reset` 通电 8～10 秒进入 `http://192.168.1.1` 原厂恢复页，直接上传腾达官网下载的原厂固件即可一键恢复出厂系统。
+
+## 四、默认登录与无线信息
+
+- **后台管理地址**：`http://192.168.6.1`（用户名 `root`，**初始密码为空**）
+- **默认 Wi-Fi 名称**：`MaoWrt-2.4G` / `MaoWrt-5G`（默认开启 160MHz 满血频宽，初始开放无密码，登录后请及时设置）
+- **软件包管理**：标准 `opkg` 软件源已配置国内高速镜像并剔除失效源，`opkg update` 零报错开箱即用。

@@ -77,7 +77,7 @@ if [ ! -d "$SRC_DIR/.git" ]; then
   git clone --branch "$DEV_BRANCH" --single-branch --filter=blob:none "$DEV_REPO" "$SRC_DIR"
 else
   echo "[1/7] Reusing existing source tree ${SRC_DIR}..."
-  git -C "$SRC_DIR" checkout -- target/linux package/emortal package/boot feeds.conf.default include/ 2>/dev/null || true
+  git -C "$SRC_DIR" checkout -- target/linux package/emortal package/boot package/mtk package/kernel/linux feeds.conf.default include/ 2>/dev/null || true
 fi
 
 if [ -n "$DEV_COMMIT" ]; then
@@ -188,6 +188,11 @@ if [ "$DEV_SOURCE_GROUP" = "237-2410-6.6" ] && [ -f target/linux/mediatek/image/
   python3 "$MAOWRT_ROOT/patches/237-2410-6.6/apply_237_fixes.py" "$MAOWRT_ROOT"
 fi
 
+# On 237 mt798x-mt799x-6.6-mtwifi, add Tenda BE7200 Ultra / BE12 Pro (MT7987A + MT7992E closed-source Wi-Fi 7)
+if [ "$DEV_SOURCE_GROUP" = "237-mtwifi7-6.6" ] && [ -f target/linux/mediatek/image/filogic.mk ]; then
+  python3 "$MAOWRT_ROOT/patches/237-mtwifi7-6.6/apply_237_mtwifi7_fixes.py" "$MAOWRT_ROOT"
+fi
+
 # 7DR7299 CPU frequency display polish
 if [ "$DEV_SLUG" = "7dr7299" ] && [ -f package/emortal/autocore/files/generic/cpuinfo ]; then
   grep -q 'filogic_a73' package/emortal/autocore/files/generic/cpuinfo || \
@@ -235,6 +240,20 @@ if [ "$DEV_USB_LITE" = "1" ]; then
   mkdir -p "$SRC_DIR/files/etc/hotplug.d/net"
   cp -a "$MAOWRT_ROOT/files/etc/hotplug.d/net/99-maowrt-usbwan" "$SRC_DIR/files/etc/hotplug.d/net/99-maowrt-usbwan"
   chmod 0755 "$SRC_DIR/files/etc/hotplug.d/net/99-maowrt-usbwan"
+fi
+
+# Align Tenda BE7200 Ultra closed-source MT7992 init dat with verified stable profile (no experimental MloSyncTx/RED flags)
+if [ "$DEV_SLUG" = "tenda-be7200-ultra" ]; then
+  mkdir -p "$SRC_DIR/files/etc/wireless/mediatek"
+  cat > "$SRC_DIR/files/etc/wireless/mediatek/mt7992.1.dat" <<'EOF'
+#The word of "Default" must not be removed
+Default
+BN0_profile_path=/etc/wireless/mediatek/mt7992.b0.dat
+BN1_profile_path=/etc/wireless/mediatek/mt7992.b1.dat
+E2pAccessMode=2
+TestModeEn=0
+WHNAT=1
+EOF
 fi
 
 cat > "$SRC_DIR/files/etc/banner" <<EOF
@@ -344,7 +363,7 @@ find "$DL_CACHE_DIR" -maxdepth 1 -type f -size 0 -print -delete || true
 echo "[6/7] Cleaning target rootfs staging & MTK chipset drivers for clean profile switch..."
 rm -rf "$SRC_DIR"/staging_dir/target-*/root-* "$SRC_DIR"/build_dir/target-*/root-* "$SRC_DIR"/bin/targets/*
 if [ -d "$SRC_DIR/package/mtk/drivers" ]; then
-  for mtk_drv in mt_wifi warp conninfra wifi-profile; do
+  for mtk_drv in mt_wifi mt_hwifi mt_wifi7 warp conninfra wifi-profile; do
     [ -d "$SRC_DIR/package/mtk/drivers/$mtk_drv" ] && make "package/mtk/drivers/$mtk_drv/clean" >/dev/null 2>&1 || true
   done
 fi

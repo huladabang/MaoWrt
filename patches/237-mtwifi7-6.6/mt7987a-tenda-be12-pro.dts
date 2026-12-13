@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Tenda BE12 Pro / 腾达泰山 BE7200 Ultra (MT7987A + MT7992E Closed-Source Wi-Fi 7)
+ * Linux 6.6 DTS for padavanonly/immortalwrt-mt798x-6.6 (mt798x-mt799x-6.6-mtwifi)
+ */
+
+/dts-v1/;
+#include "mt7987a.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "Tenda BE12 Pro";
+	compatible = "tenda,be12-pro", "mediatek,mt7987a", "mediatek,mt7987";
+
+	aliases {
+		label-mac-device = &gmac2;
+		led-boot = &status_green;
+		led-failsafe = &status_red;
+		led-running = &status_green;
+		led-upgrade = &status_red;
+	};
+
+	chosen {
+		bootargs-override = "console=ttyS0,115200n1 earlycon=uart8250,mmio32,0x11000000 pci=pcie_bus_perf";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&pio 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <10>;
+		};
+
+		wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&pio 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <10>;
+		};
+	};
+
+	gpio-leds {
+		compatible = "gpio-leds";
+
+		status_green: status-green {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+		};
+
+		status_red: status-red {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&pio 7 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&spi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi0_flash_pins>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <52000000>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
+		mediatek,nmbm;
+		mediatek,bmt-max-ratio = <1>;
+		mediatek,bmt-max-reserved-blocks = <64>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "Bootloader";
+				reg = <0x0000000 0x0300000>;
+				read-only;
+			};
+
+			partition@300000 {
+				label = "u-boot-env";
+				reg = <0x0300000 0x0080000>;
+			};
+
+			factory: partition@380000 {
+				label = "Factory";
+				reg = <0x0380000 0x0400000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					eeprom_factory_0: eeprom@0 {
+						reg = <0x0 0x1e00>;
+					};
+
+					macaddr_factory_4: macaddr@4 {
+						compatible = "mac-base";
+						reg = <0x4 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@780000 {
+				label = "kernel";
+				reg = <0x0780000 0x0600000>;
+			};
+
+			partition@d80000 {
+				label = "ubi";
+				reg = <0x0d80000 0x5a00000>;
+			};
+
+			partition@6780000 {
+				label = "CFG";
+				reg = <0x6780000 0x0400000>;
+				read-only;
+			};
+
+			partition@6b80000 {
+				label = "MISC2";
+				reg = <0x6b80000 0x0400000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&cluster0_opp {
+	opp00 {
+		opp-hz = /bits/ 64 <500000000>;
+		opp-microvolt = <850000>;
+	};
+
+	opp01 {
+		opp-hz = /bits/ 64 <1300000000>;
+		opp-microvolt = <850000>;
+	};
+
+	opp02 {
+		opp-hz = /bits/ 64 <1600000000>;
+		opp-microvolt = <850000>;
+	};
+
+	opp03 {
+		opp-hz = /bits/ 64 <2000000000>;
+		opp-microvolt = <850000>;
+	};
+};
+
+&i2c0 {
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+	status = "disabled";
+};
+
+&pwm {
+	status = "disabled";
+};
+
+&usbtphy {
+	status = "disabled";
+};
+
+&tphyu3port0 {
+	status = "disabled";
+};
+
+&ssusb {
+	phys = <&tphyu2port0 PHY_TYPE_USB2>;
+	mediatek,u3p-dis-msk = <1>;
+	status = "disabled";
+};
+
+&pcie0_pins {
+	mux {
+		function = "pcie";
+		groups = "pcie0_pereset", "pcie0_clkreq", "pcie0_wake";
+	};
+};
+
+&pcie0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins>;
+	clocks = <&infracfg CLK_INFRA_PCIE_PIPE_P0>,
+		 <&infracfg CLK_INFRA_PCIE_GFMUX_TL_P0>,
+		 <&infracfg CLK_INFRA_PCIE_PERI_26M_CK_P0>,
+		 <&infracfg CLK_INFRA_133M_PCIE_CK_P0>,
+		 <&topckgen CLK_TOP_PEXTP_TL_SEL>;
+	clock-names = "pl_250m", "tl_26m", "peri_26m",
+		      "top_133m", "pextp_clk";
+	wifi-reset-gpios = <&pio 38 GPIO_ACTIVE_HIGH>;
+	wifi-reset-msleep = <1000>;
+	status = "okay";
+
+	pcie@0,0 {
+		reg = <0x0000 0 0 0 0>;
+		device_type = "pci";
+
+		mt7992@0,0 {
+			compatible = "mediatek,mt76";
+			reg = <0x0000 0 0 0 0>;
+			nvmem-cells = <&eeprom_factory_0>;
+			nvmem-cell-names = "eeprom";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			ieee80211-freq-limit = <2400000 2500000>, <5170000 5835000>;
+
+			band@0 {
+				reg = <0>;
+				nvmem-cells = <&macaddr_factory_4 1>;
+				nvmem-cell-names = "mac-address";
+			};
+
+			band@1 {
+				reg = <1>;
+				nvmem-cells = <&macaddr_factory_4 3>;
+				nvmem-cell-names = "mac-address";
+			};
+		};
+	};
+};
+
+&eth {
+	status = "okay";
+};
+
+&gmac0 {
+	/delete-property/ phy-handle;
+	phy-mode = "2500base-x";
+	nvmem-cells = <&macaddr_factory_4 (-2)>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+
+	fixed-link {
+		speed = <2500>;
+		full-duplex;
+		pause;
+	};
+};
+
+&gmac1 {
+	phy-mode = "internal";
+	phy-handle = <&phy15>;
+	nvmem-cells = <&macaddr_factory_4 (-2)>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+&gmac2 {
+	/delete-property/ label;
+	pcs-handle = <&sgmiipcs1>;
+	phy-mode = "2500base-x";
+	phy-handle = <&phy11>;
+	nvmem-cells = <&macaddr_factory_4 (-1)>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+
+	/delete-node/ fixed-link;
+};
+
+&mdio {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	/delete-node/ phy@1;
+
+	phy11: phy@11 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <11>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <20000>;
+		reset-gpios = <&pio 48 GPIO_ACTIVE_LOW>;
+	};
+
+	mfd: mfd@1 {
+		compatible = "airoha,an8855-mfd";
+		reg = <1>;
+		status = "okay";
+
+		efuse {
+			compatible = "airoha,an8855-efuse";
+			#nvmem-cell-cells = <0>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				shift_sel_port0_tx_a: shift-sel-port0-tx-a@c { reg = <0xc 0x4>; };
+				shift_sel_port0_tx_b: shift-sel-port0-tx-b@10 { reg = <0x10 0x4>; };
+				shift_sel_port0_tx_c: shift-sel-port0-tx-c@14 { reg = <0x14 0x4>; };
+				shift_sel_port0_tx_d: shift-sel-port0-tx-d@18 { reg = <0x18 0x4>; };
+
+				shift_sel_port1_tx_a: shift-sel-port1-tx-a@1c { reg = <0x1c 0x4>; };
+				shift_sel_port1_tx_b: shift-sel-port1-tx-b@20 { reg = <0x20 0x4>; };
+				shift_sel_port1_tx_c: shift-sel-port1-tx-c@24 { reg = <0x24 0x4>; };
+				shift_sel_port1_tx_d: shift-sel-port1-tx-d@28 { reg = <0x28 0x4>; };
+
+				shift_sel_port2_tx_a: shift-sel-port2-tx-a@2c { reg = <0x2c 0x4>; };
+				shift_sel_port2_tx_b: shift-sel-port2-tx-b@30 { reg = <0x30 0x4>; };
+				shift_sel_port2_tx_c: shift-sel-port2-tx-c@34 { reg = <0x34 0x4>; };
+				shift_sel_port2_tx_d: shift-sel-port2-tx-d@38 { reg = <0x38 0x4>; };
+
+				shift_sel_port3_tx_a: shift-sel-port3-tx-a@4c { reg = <0x4c 0x4>; };
+				shift_sel_port3_tx_b: shift-sel-port3-tx-b@50 { reg = <0x50 0x4>; };
+				shift_sel_port3_tx_c: shift-sel-port3-tx-c@54 { reg = <0x54 0x4>; };
+				shift_sel_port3_tx_d: shift-sel-port3-tx-d@58 { reg = <0x58 0x4>; };
+			};
+		};
+
+		ethernet-switch {
+			compatible = "airoha,an8855-switch";
+			reset-gpios = <&pio 42 GPIO_ACTIVE_HIGH>;
+			airoha,ext-surge;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					label = "lan5";
+					phy-mode = "internal";
+					phy-handle = <&internal_phy1>;
+				};
+
+				port@1 {
+					reg = <1>;
+					label = "lan4";
+					phy-mode = "internal";
+					phy-handle = <&internal_phy2>;
+				};
+
+				port@2 {
+					reg = <2>;
+					label = "lan3";
+					phy-mode = "internal";
+					phy-handle = <&internal_phy3>;
+				};
+
+				port@5 {
+					reg = <5>;
+					ethernet = <&gmac0>;
+					phy-mode = "2500base-x";
+
+					fixed-link {
+						speed = <2500>;
+						full-duplex;
+						pause;
+					};
+				};
+			};
+		};
+
+		mdio {
+			compatible = "airoha,an8855-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			internal_phy1: phy@1 {
+				reg = <1>;
+				nvmem-cells = <&shift_sel_port0_tx_a>,
+					      <&shift_sel_port0_tx_b>,
+					      <&shift_sel_port0_tx_c>,
+					      <&shift_sel_port0_tx_d>;
+				nvmem-cell-names = "tx_a", "tx_b", "tx_c", "tx_d";
+			};
+
+			internal_phy2: phy@2 {
+				reg = <2>;
+				nvmem-cells = <&shift_sel_port1_tx_a>,
+					      <&shift_sel_port1_tx_b>,
+					      <&shift_sel_port1_tx_c>,
+					      <&shift_sel_port1_tx_d>;
+				nvmem-cell-names = "tx_a", "tx_b", "tx_c", "tx_d";
+			};
+
+			internal_phy3: phy@3 {
+				reg = <3>;
+				nvmem-cells = <&shift_sel_port2_tx_a>,
+					      <&shift_sel_port2_tx_b>,
+					      <&shift_sel_port2_tx_c>,
+					      <&shift_sel_port2_tx_d>;
+				nvmem-cell-names = "tx_a", "tx_b", "tx_c", "tx_d";
+			};
+		};
+	};
+};
+
+&phy15 {
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+	/delete-property/ phy-mode;
+};
+
+&hnat {
+	/delete-property/ mtketh-ppd;
+	mtketh-wan = "eth2";
+	mtketh-lan = "eth0";
+	mtketh-lan2 = "eth1";
+	mtketh-max-gmac = <3>;
+	mtketh-ppe-num = <2>;
+	ext-devices-prefix = "dummy";
+	status = "okay";
+};

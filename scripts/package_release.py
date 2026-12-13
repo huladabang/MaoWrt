@@ -257,6 +257,13 @@ def main() -> int:
             migrate_fw_url = f"https://github.com/{repo}/releases/download/uboot-oray-x1pro-sp1/oray_x1pro-migrate-uboot.bin"
             device_record["companion_uboot_url"] = uboot_fip_url
             device_record["companion_migrate_url"] = migrate_fw_url
+        elif slug == "tenda-be7200-ultra":
+            device_record["companion_migrate_url"] = (
+                f"https://github.com/{repo}/releases/download/transition-tenda-be7200-ultra/tenda_be12-pro-transition.bin"
+            )
+            device_record["companion_migrate_sha256"] = (
+                "3cc9935819f226dec8d4fc98d169ace9aaad4e79f57f5d7c786091c81560e6c5"
+            )
 
         manifest_devices.append(device_record)
 
