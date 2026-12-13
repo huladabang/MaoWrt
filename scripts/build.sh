@@ -331,6 +331,10 @@ for ban in luci-app-openclash luci-app-passwall luci-app-homeproxy luci-app-ssr-
     exit 1
   fi
 done
+if grep -qE '^CONFIG_FEED_istore=[ym]$' .config; then
+  echo "[FATAL] CONFIG_FEED_istore must be disabled in .config so distfeeds.conf/distfeeds.list contains no 404 /istore URL!" >&2
+  exit 1
+fi
 
 # 6. Download sources & compile firmware
 echo "[6/7] Downloading package tarballs to persistent dl/..."
@@ -346,6 +350,7 @@ if [ -d "$SRC_DIR/package/mtk/drivers" ]; then
 fi
 [ -d "$SRC_DIR/package/mtk/applications/mtwifi-cfg" ] && make "package/mtk/applications/mtwifi-cfg/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/network/config/wifi-scripts" ] && make "package/network/config/wifi-scripts/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/base-files" ] && make "package/base-files/clean" >/dev/null 2>&1 || true
 
 echo "[6/7] Compiling MaoWrt for ${DEV_NAME} with $(nproc) threads..."
 export CCACHE_DIR

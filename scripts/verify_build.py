@@ -269,13 +269,26 @@ def main() -> int:
             with tempfile.TemporaryDirectory() as td:
                 ext_dir = Path(td) / "sq"
                 subprocess.run(
-                    ["unsquashfs", "-n", "-d", str(ext_dir), str(args.rootfs_squashfs), wifi_script_rel],
+                    [
+                        "unsquashfs",
+                        "-n",
+                        "-d",
+                        str(ext_dir),
+                        str(args.rootfs_squashfs),
+                        wifi_script_rel,
+                        "etc/opkg/distfeeds.conf",
+                        "etc/apk/repositories.d/distfeeds.list",
+                    ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
                 ext_file = ext_dir / wifi_script_rel
                 wifi_script_txt = ext_file.read_text(encoding="utf-8", errors="replace") if ext_file.is_file() else ""
+                opkg_dist_file = ext_dir / "etc/opkg/distfeeds.conf"
+                apk_dist_file = ext_dir / "etc/apk/repositories.d/distfeeds.list"
+                opkg_dist_txt = opkg_dist_file.read_text(encoding="utf-8", errors="replace") if opkg_dist_file.is_file() else ""
+                apk_dist_txt = apk_dist_file.read_text(encoding="utf-8", errors="replace") if apk_dist_file.is_file() else ""
             if "MaoWrt-2.4G" not in wifi_script_txt or "MaoWrt-5G" not in wifi_script_txt:
                 errors.append(
                     f"SquashFS /{wifi_script_rel} missing default MaoWrt-2.4G / MaoWrt-5G SSIDs!"
@@ -286,6 +299,13 @@ def main() -> int:
                 )
             else:
                 rootfs_checks.append(f"`/{wifi_script_rel}` (`MaoWrt-2.4G`/`MaoWrt-5G`) ✅")
+
+            if opkg_dist_txt and re.search(r"(?m)^\s*src/gz\s+\S+\s+\S*/istore\s*$", opkg_dist_txt):
+                errors.append("SquashFS /etc/opkg/distfeeds.conf contains dead 404 /istore feed!")
+            elif apk_dist_txt and re.search(r"(?m)^\s*https?://\S*/istore/\S*\s*$", apk_dist_txt):
+                errors.append("SquashFS /etc/apk/repositories.d/distfeeds.list contains dead 404 /istore/ feed!")
+            elif opkg_dist_txt or apk_dist_txt:
+                rootfs_checks.append("`distfeeds` (无 `/istore` 404 死链) ✅")
 
     # Extract appended fwtool supported_devices metadata if present
     supported_devices: list[str] = []

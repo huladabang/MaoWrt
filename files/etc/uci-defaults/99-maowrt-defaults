@@ -126,7 +126,17 @@ if [ -f /etc/config/wireless ]; then
 	uci -q commit wireless
 fi
 
-# 8. Clear LuCI cache so MaoFan theme renders immediately on first boot
+# 8. Clean any residual dead /istore distfeed entry (protects config-preserving sysupgrades from older builds)
+if [ -f /etc/opkg/distfeeds.conf ]; then
+	sed -i '/\/istore[[:space:]]*$/d' /etc/opkg/distfeeds.conf 2>/dev/null || true
+	rm -f /etc/opkg/distfeeds.conf.bak 2>/dev/null || true
+fi
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i '/\/istore\/packages\.adb[[:space:]]*$/d' /etc/apk/repositories.d/distfeeds.list 2>/dev/null || true
+	rm -f /etc/apk/repositories.d/distfeeds.list.bak 2>/dev/null || true
+fi
+
+# 9. Clear LuCI cache so MaoFan theme renders immediately on first boot
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache* 2>/dev/null || true
 
 exit 0
