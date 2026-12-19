@@ -1,0 +1,218 @@
+From: MaoWrt Engineering <rom@mao.fan>
+Date: Sat, 19 Dec 2026 11:15:00 +0800
+Subject: [PATCH] ath11k: nss: authorize/unauthorize peer on mac80211 STA_AUTHORIZED transitions
+
+When ath11k runs with nss_offload=1, NSS wifili initializes newly created
+peers with auth_flag=0 and drops all non-EAPOL RX data frames (DHCP, ARP,
+IPv4/IPv6) until NSS_WIFILI_PEER_UPDATE_AUTH_FLAG sets auth_flag=1.
+
+Previously, 199-003-ath11k-add-nss-support.patch only invoked
+ath11k_nss_set_peer_authorize() inside ath11k_mac_op_set_key(). On open
+wireless networks (encryption='none', such as MaoWrt's default out-of-the-box
+MaoWrt-2.4G / MaoWrt-5G SSIDs), no encryption key is installed, so
+ath11k_mac_op_set_key() is never called. Stations associate and mac80211
+marks them IEEE80211_STA_AUTHORIZED, but NSS wifili keeps auth_flag=0 and
+drops 100% of client RX packets (wifili_reo_reaped > 0, wifili_rx_deliverd = 0),
+causing DHCP timeout and "No Internet" (!) on connected clients.
+
+Fix this by:
+1. Adding ath11k_nss_set_peer_auth_flag(ar, peer_id, auth_flag) and calling
+   it on IEEE80211_STA_ASSOC <-> IEEE80211_STA_AUTHORIZED transitions in
+   ath11k_mac_op_sta_state().
+2. Guarding NSS key configuration in ath11k_mac_op_set_key() behind
+   cmd == SET_KEY and non-NULL peer, and resetting NSS vdev security to
+   PEER_SEC_TYPE_NONE (cipher 0) when clearing the last group key on an AP
+   with no stations.
+---
+--- a/drivers/net/wireless/ath/ath11k/nss.h
++++ b/drivers/net/wireless/ath/ath11k/nss.h
+@@ -302,6 +302,7 @@ void ath11k_nss_vdev_delete(struct ath11
+ int ath11k_nss_vdev_up(struct ath11k_vif *arvif);
+ int ath11k_nss_vdev_down(struct ath11k_vif *arvif);
+ int ath11k_nss_peer_delete(struct ath11k_base *ab, u32 vdev_id, const u8 *addr);
++int ath11k_nss_set_peer_auth_flag(struct ath11k *ar, u16 peer_id, u16 auth_flag);
+ int ath11k_nss_set_peer_authorize(struct ath11k *ar, u16 peer_id);
+ int ath11k_nss_peer_create(struct ath11k *ar, struct ath11k_peer *peer);
+ void ath11k_nss_peer_stats_enable(struct ath11k *ar);
+@@ -378,6 +379,12 @@ static inline int ath11k_nss_vdev_create
+ 	return 0;
+ }
+ 
++static inline int ath11k_nss_set_peer_auth_flag(struct ath11k *ar, u16 peer_id,
++						u16 auth_flag)
++{
++	return 0;
++}
++
+ static inline int ath11k_nss_set_peer_authorize(struct ath11k *ar, u16 peer_id)
+ {
+ 	return 0;
+--- a/drivers/net/wireless/ath/ath11k/nss.c
++++ b/drivers/net/wireless/ath/ath11k/nss.c
+@@ -246,6 +246,8 @@ void ath11k_nss_ext_rx_stats(struct ath1
+ static u32 ath11k_nss_cipher_type(struct ath11k_base *ab, u32 cipher)
+ {
+ 	switch (cipher) {
++	case 0:
++		return PEER_SEC_TYPE_NONE;
+ 	case WLAN_CIPHER_SUITE_CCMP:
+ 		return PEER_SEC_TYPE_AES_CCMP;
+ 	case WLAN_CIPHER_SUITE_TKIP:
+@@ -3464,7 +3466,7 @@ free:
+ 	return status;
+ }
+ 
+-int ath11k_nss_set_peer_authorize(struct ath11k *ar, u16 peer_id)
++int ath11k_nss_set_peer_auth_flag(struct ath11k *ar, u16 peer_id, u16 auth_flag)
+ {
+ 	struct nss_wifili_peer_update_auth_flag *auth_msg;
+ 	nss_wifili_msg_callback_t msg_cb;
+@@ -3480,7 +3482,7 @@ int ath11k_nss_set_peer_authorize(struct
+ 
+ 	auth_msg = &wlmsg->msg.peer_auth;
+ 	auth_msg->peer_id = peer_id;
+-	auth_msg->auth_flag = 1;
++	auth_msg->auth_flag = auth_flag ? 1 : 0;
+ 
+ 	msg_cb = ath11k_nss_wifili_event_receive;
+ 
+@@ -3491,18 +3493,23 @@ int ath11k_nss_set_peer_authorize(struct
+ 
+ 	status = nss_wifili_tx_msg(ar->nss.ctx, wlmsg);
+ 	if (status != NSS_TX_SUCCESS) {
+-		ath11k_warn(ar->ab, "nss peer %d auth cfg fail %d\n",
+-			    peer_id, status);
++		ath11k_warn(ar->ab, "nss peer %d auth cfg (%u) fail %d\n",
++			    peer_id, auth_msg->auth_flag, status);
+ 		goto free;
+ 	}
+ 
+-	ath11k_dbg(ar->ab, ATH11K_DBG_NSS, "nss peer id %d auth cfg complete\n",
+-		   peer_id);
++	ath11k_dbg(ar->ab, ATH11K_DBG_NSS, "nss peer id %d auth cfg (%u) complete\n",
++		   peer_id, auth_msg->auth_flag);
+ free:
+ 	kfree(wlmsg);
+ 	return status;
+ }
+ 
++int ath11k_nss_set_peer_authorize(struct ath11k *ar, u16 peer_id)
++{
++	return ath11k_nss_set_peer_auth_flag(ar, peer_id, 1);
++}
++
+ void ath11k_nss_update_sta_stats(struct ath11k_vif *arvif,
+ 				 struct station_info *sinfo,
+ 				 struct ieee80211_sta *sta)
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -4824,23 +4824,30 @@ static int ath11k_mac_op_set_key(struct
+ 	spin_lock_bh(&ab->base_lock);
+ 	peer = ath11k_peer_find(ab, arvif->vdev_id, peer_addr);
+ 
+-	/* TODO: Check if vdev specific security cfg is mandatory */
+-	ret = ath11k_nss_vdev_set_cmd(arvif, ATH11K_NSS_WIFI_VDEV_SECURITY_TYPE_CMD, key->cipher);
+-	if (ret) {
+-		ath11k_warn(ab, "failure to set vdev security type in nss");
+-		goto unlock;
+-	}
+-
+-	ret = ath11k_nss_set_peer_sec_type(ar, peer, key);
+-	if (ret) {
+-		ath11k_warn(ab, "failure to set peer security type in nss");
+-		goto unlock;
+-	}
++	if (cmd == SET_KEY) {
++		/* TODO: Check if vdev specific security cfg is mandatory */
++		ret = ath11k_nss_vdev_set_cmd(arvif, ATH11K_NSS_WIFI_VDEV_SECURITY_TYPE_CMD, key->cipher);
++		if (ret) {
++			ath11k_warn(ab, "failure to set vdev security type in nss");
++			goto unlock;
++		}
+ 
+-	ret = ath11k_nss_set_peer_authorize(ar, peer->peer_id);
+-	if (ret) {
+-		ath11k_warn(ab, "failure to authorize peer in nss");
+-		goto unlock;
++		if (peer) {
++			ret = ath11k_nss_set_peer_sec_type(ar, peer, key);
++			if (ret) {
++				ath11k_warn(ab, "failure to set peer security type in nss");
++				goto unlock;
++			}
++
++			ret = ath11k_nss_set_peer_authorize(ar, peer->peer_id);
++			if (ret) {
++				ath11k_warn(ab, "failure to authorize peer in nss");
++				goto unlock;
++			}
++		}
++	} else if (cmd == DISABLE_KEY && is_ap_with_no_sta &&
++		   !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
++		ath11k_nss_vdev_set_cmd(arvif, ATH11K_NSS_WIFI_VDEV_SECURITY_TYPE_CMD, 0);
+ 	}
+ 
+ 	spin_unlock_bh(&ar->ab->base_lock);
+@@ -10613,14 +10620,26 @@ static int ath11k_mac_op_sta_state(struc
+ 		}
+ 	} else if (old_state == IEEE80211_STA_ASSOC &&
+ 		   new_state == IEEE80211_STA_AUTHORIZED) {
++		u16 nss_peer_id = 0;
++		bool nss_peer_found = false;
++
+ 		spin_lock_bh(&ar->ab->base_lock);
+ 
+ 		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
+-		if (peer)
++		if (peer) {
+ 			peer->is_authorized = true;
++			nss_peer_found = true;
++			nss_peer_id = peer->peer_id;
++		}
+ 
+ 		spin_unlock_bh(&ar->ab->base_lock);
+ 
++		if (ar->ab->nss.enabled && nss_peer_found) {
++			ret = ath11k_nss_set_peer_auth_flag(ar, nss_peer_id, 1);
++			if (ret)
++				ath11k_warn(ar->ab, "Unable to authorize NSS peer %pM id %u: %d\n",
++					    sta->addr, nss_peer_id, ret);
++		}
+ 		if (vif->type == NL80211_IFTYPE_STATION && arvif->is_up) {
+ 			ret = ath11k_wmi_set_peer_param(ar, sta->addr,
+ 							arvif->vdev_id,
+@@ -10683,21 +10702,25 @@ static int ath11k_mac_op_sta_state(struc
+ 		}
+ 	} else if (old_state == IEEE80211_STA_AUTHORIZED &&
+ 		   new_state == IEEE80211_STA_ASSOC) {
++		u16 nss_peer_id = 0;
++		bool nss_peer_found = false;
+ 
+ 		spin_lock_bh(&ar->ab->base_lock);
+ 		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
+-		if (peer)
++		if (peer) {
+ 			peer->is_authorized = false;
++			nss_peer_found = true;
++			nss_peer_id = peer->peer_id;
++		}
+ 		spin_unlock_bh(&ar->ab->base_lock);
+-	} else if (old_state == IEEE80211_STA_AUTHORIZED &&
+-		   new_state == IEEE80211_STA_ASSOC) {
+-		spin_lock_bh(&ar->ab->base_lock);
+ 
+-		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
+-		if (peer)
+-			peer->is_authorized = false;
+-
+-		spin_unlock_bh(&ar->ab->base_lock);
++		if (ar->ab->nss.enabled && nss_peer_found) {
++			int auth_ret = ath11k_nss_set_peer_auth_flag(ar, nss_peer_id, 0);
++
++			if (auth_ret)
++				ath11k_warn(ar->ab, "Unable to unauthorize NSS peer %pM id %u: %d\n",
++					    sta->addr, nss_peer_id, auth_ret);
++		}
+ 	} else if (old_state == IEEE80211_STA_ASSOC &&
+ 		   new_state == IEEE80211_STA_AUTH &&
+ 		   (vif->type == NL80211_IFTYPE_AP ||

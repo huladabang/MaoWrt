@@ -1,12 +1,15 @@
 # 华硕 TUF-AX6000 — MaoWrt 刷机与升级说明
 
 - **适用硬件**：华硕 TUF-AX6000（`MT7986A` · `512MB` · `256MB SPI-NAND` · `2×2.5G + 4×1G + USB 3.0`）
-- **固件文件**：`maowrt-*-asus-tuf-ax6000-squashfs-sysupgrade.bin`
+- **固件文件**：
+  - `1_initramfs/maowrt-*-asus-tuf-ax6000-initramfs-kernel.bin`（**首次从华硕原厂固件刷入 / 救援引导镜像**）
+  - `maowrt-*-asus-tuf-ax6000-squashfs-sysupgrade.bin`（**MaoWrt 正式版持久化固件**）
 - **USB 3.0 精简轻 NAS & 共享上网**：已预装 `Samba4` 文件共享、自动挂载（EXT4/exFAT/NTFS3）以及安卓手机 RNDIS / 随身 Wi-Fi 即插即用上网驱动。
 
 ## 一、分区要求与刷入方式
 
-- 适配 **华硕 TUF-AX6000 原厂 `UBI_DEV` 分区布局**（256MB 大闪存 + 双 2.5G 网口 + USB 3.0 精简轻 NAS）。首次从原厂固件切换需先引导 `initramfs-kernel.bin` 后在 LuCI 刷入 `sysupgrade.bin`。
+- 适配 **华硕 TUF-AX6000 原厂 `UBI_DEV` 分区布局**（免刷第三方 U-Boot，256MB 大闪存 + 双 2.5G 网口 + USB 3.0 精简轻 NAS）。
+- **首次从华硕原厂切换步骤**：先通过 TFTP / 华硕官方救援工具引导随包附带的 `1_initramfs/maowrt-*-asus-tuf-ax6000-initramfs-kernel.bin` 进入内存临时系统，再登录 `http://192.168.6.1` → `系统 → 备份与升级` 上传 `maowrt-*-asus-tuf-ax6000-squashfs-sysupgrade.bin` 完成自动分区初始化与写入。
 - **重要提示**：从原厂固件或其他第三方固件首次切换至 MaoWrt 时，建议在升级页面**取消勾选「保留配置」**，以避免旧无线或防火墙残留冲突。
 
 ## 二、默认登录与无线信息

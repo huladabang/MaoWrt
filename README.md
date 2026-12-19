@@ -11,7 +11,7 @@
 
 ---
 
-## 一、适配机型矩阵（共 23 款 Wi-Fi 6 / Wi-Fi 7 热门机型，全链路统一 `maowrt-*` 命名）
+## 一、适配机型矩阵（共 28 款 Wi-Fi 6 / Wi-Fi 7 热门机型，全链路统一 `maowrt-*` 命名）
 
 > **大内存与大闪存版本策略**：
 > - **大内存自适应（如磊科 N60 Pro 512MB vs 2GB 版、硬改 1GB 版）**：DRAM 容量由底层 BL2 + U-Boot 在引导时通过 FDT 动态注入内核，**刷入同一份固件即可自动识别全部物理内存**。
@@ -42,6 +42,11 @@
 | **京东云 无线宝 AX6000 百里** | `jdcloud-re-cp-03` (`jdcloud-baili`) | `MT7986A` · 1GB / 64GB / 128GB eMMC | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/jdcloud-re-cp-03.md) |
 | **华硕 TUF-AX4200 (小旋风)** | `asus-tuf-ax4200` (`tuf-ax4200`) | `MT7986A` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/asus-tuf-ax4200.md) |
 | **华硕 TUF-AX6000** | `asus-tuf-ax6000` (`tuf-ax6000`) | `MT7986A` · 512MB / 256MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | ✅ 启用 | [查看](docs/flash-guides/asus-tuf-ax6000.md) |
+| **安博通 ABT ASR3000** | `abt-asr3000` (`asr3000`) | `MT7981B` · 256MB / 128MB SPI-NAND | 237 `openwrt-24.10-6.6`（闭源满血 `mtwifi`） | 无 USB | [查看](docs/flash-guides/abt-asr3000.md) |
+| **GL.iNet GL-MT3600BE** | `glinet-mt3600be` (`gl-mt3600be`) | `MT7987A` · 512MB / 512MB SPI-NAND | `immortalwrt/master`（开源主线 Wi-Fi 7 + WED） | ✅ 启用 | [查看](docs/flash-guides/glinet-mt3600be.md) |
+| **京东云 无线宝 AX1800 Pro 亚瑟** | `jdcloud-ax1800-pro` (`jdcloud-arthur`) | `IPQ6000` · 512MB / 64GB / 128GB eMMC | `VIKINGYFY/immortalwrt`（`ath11k` + NSS 满血硬加速） | ✅ 启用 | [查看](docs/flash-guides/jdcloud-ax1800-pro.md) |
+| **京东云 无线宝 AX6600 雅典娜** | `jdcloud-ax6600` (`jdcloud-athena`) | `IPQ6010` · 1GB / 64GB / 128GB eMMC | `VIKINGYFY/immortalwrt`（`ath11k` + NSS 满血硬加速 + 点阵屏） | ✅ 启用 | [查看](docs/flash-guides/jdcloud-ax6600.md) |
+| **小米（MI）万兆路由器** | `xiaomi-be10000` (`be10000`) | `IPQ9570` · 2GB / 256MB SPI-NAND | `VIKINGYFY/immortalwrt`（`ath12k` Wi-Fi 7 + PPE 万兆硬加速） | ✅ 启用 | [查看](docs/flash-guides/xiaomi-be10000.md) |
 
 ---
 
@@ -84,8 +89,10 @@ MaoWrt/
 │   ├── platforms/*.config          # 平台无线驱动与硬件加速层 (237 mtwifi / mtwifi7 / mainline mt76)
 │   └── devices/<slug>.config       # 单机型 Target Profile 与射频前端配置
 ├── files/                          # 统一 uci-defaults (99-maowrt-defaults) 与 USB WAN 热插拔脚本
-├── patches/                        # 分支级设备树与板级修复补丁 (如蒲公英 X1 Pro 真实分区与原厂 MAC)
-├── docs/flash-guides/              # 按机型归档的刷机说明
+├── patches/                        # 分支级设备树与驱动热修复补丁 (X1 Pro 分区/MAC、高通 ath11k 开放 Wi-Fi NSS 授权等)
+├── docs/
+│   ├── PITFALLS.md                 # 跨平台底层驱动与构建避坑规范 (新增机型/新上游分支必读)
+│   └── flash-guides/               # 按机型归档的刷机说明
 └── scripts/
     ├── build.sh                    # 本地容器 / GitHub Actions 统一编译脚本
     ├── verify_build.py             # 合规红线、RootFS 文件与 128MB 闪存 Overlay 空间门禁
@@ -112,5 +119,6 @@ MaoWrt/
 
 - [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) & [OpenWrt](https://github.com/openwrt/openwrt)
 - [padavanonly/immortalwrt-mt798x-6.6](https://github.com/padavanonly/immortalwrt-mt798x-6.6) (237 大佬联发科闭源无线与大功率仓库)
+- [VIKINGYFY/immortalwrt](https://github.com/VIKINGYFY/immortalwrt) (高通 IPQ60xx NSS / IPQ95xx PPE 硬件加速仓库)
 - [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) & [hanwckf/bl-mt798x](https://github.com/hanwckf/bl-mt798x) (MT798x 多布局 Web + DHCP U-Boot)
 - [linkease/istore](https://github.com/linkease/istore) & [Tokisaki-Galaxy/luci-app-tailscale-community](https://github.com/Tokisaki-Galaxy/luci-app-tailscale-community)

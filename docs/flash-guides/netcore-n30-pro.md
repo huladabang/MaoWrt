@@ -1,7 +1,8 @@
 # 磊科 N30 Pro (MT7981B · 512MB/128MB) — MaoWrt 刷机说明
 
 - **适用硬件**：磊科 Netcore N30 Pro（MT7981B · 512MB RAM · 128MB SPI-NAND · 4×千兆网口）
-- **前置条件**：已刷入适配 `netcore_n30-pro`（`114.5 MiB` UBI）的不死 U-Boot，并已提前备份原厂 `Factory` 无线校准分区。
+- **配套引导**：`uboot/fip-mt7981_netcore_n30-pro_SP2-Yuzhii-dhcpd-fixed-parts-multi-layout_*.bin`（默认 `default` 布局：`ubi@0x580000` `114.5 MiB`，采用 `mtkboardboot` 双卷引导，与本包 `sysupgrade-tar` 完全匹配；若之前刷过仅支持 `.itb` 单 `fit` 卷的旧版 U-Boot，请先更新为随包 FIP）
+- **前置条件**：刷入随包 `114.5 MiB` `mtkboardboot` U-Boot，并务必提前备份原厂 `Factory` 无线校准分区。
 - **完整图文教程**：<https://mao.fan/article/510>
 
 ## 一、刷入步骤

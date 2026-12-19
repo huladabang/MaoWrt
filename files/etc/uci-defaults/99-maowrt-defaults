@@ -38,7 +38,20 @@ sed -i -E 's|^root:[^:]*:|root::|' /etc/shadow 2>/dev/null || true
 # 5. Enable FullCone NAT1 & Hardware Offloading where supported by firewall4
 if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
 	uci -q set firewall.@defaults[0].fullcone='1'
-	uci -q set firewall.@defaults[0].fullcone6='1'
+	if [ -f /usr/share/fullconenat-sonic/version ]; then
+		uci -q delete firewall.@defaults[0].fullcone6 2>/dev/null || true
+		fc_zone_idx=0
+		while uci -q get "firewall.@zone[$fc_zone_idx]" >/dev/null 2>&1; do
+			if [ "$(uci -q get "firewall.@zone[$fc_zone_idx].name")" = "wan" ]; then
+				uci -q set "firewall.@zone[$fc_zone_idx].masq=1"
+				uci -q set "firewall.@zone[$fc_zone_idx].fullcone=1"
+				break
+			fi
+			fc_zone_idx=$((fc_zone_idx + 1))
+		done
+	else
+		uci -q set firewall.@defaults[0].fullcone6='1'
+	fi
 	# For mainline mt76 builds without proprietary mediatek_hnat module, enable firewall4 HW flow offload + WED
 	if [ ! -f /etc/init.d/turboacc ] && ls /lib/modules/*/mt7996e.ko >/dev/null 2>&1; then
 		uci -q set firewall.@defaults[0].flow_offloading='1'
@@ -103,6 +116,7 @@ if [ -f /etc/config/wireless ]; then
 		uci -q set "wireless.@wifi-device[$radio_idx].disabled=0"
 		uci -q set "wireless.@wifi-device[$radio_idx].country=CN"
 		if [ "$(uci -q get "wireless.@wifi-device[$radio_idx].band")" = "5g" ] && \
+		   [ -z "$(uci -q get "wireless.@wifi-device[$radio_idx].auto_htmode")" ] && \
 		   [ "$(uci -q get "wireless.@wifi-device[$radio_idx].htmode")" = "EHT80" ]; then
 			uci -q set "wireless.@wifi-device[$radio_idx].htmode=EHT160"
 		fi
@@ -124,7 +138,7 @@ if [ -f /etc/config/wireless ]; then
 			ImmortalWrt-6G|OpenWrt-6G)
 				uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-6G"
 				;;
-			ImmortalWrt|OpenWrt)
+			ImmortalWrt|OpenWrt|OWRT)
 				case "$dev_band" in
 					2g|2G) uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-2.4G" ;;
 					5g|5G) uci -q set "wireless.@wifi-iface[$iface_idx].ssid=MaoWrt-5G" ;;
