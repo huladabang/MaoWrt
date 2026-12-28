@@ -60,13 +60,16 @@ FREE_KB="$(df -Pk "$WORKDIR" | awk 'NR==2 {print $4}')"
 FREE_GIB="$((FREE_KB / 1024 / 1024))"
 echo "[DISK] Available on $WORKDIR: ${FREE_GIB} GiB"
 if [ "$CLEAN_OTHER" = "1" ] || [ "$FREE_GIB" -lt 26 ]; then
+  SRC_REAL="$(realpath -m "$SRC_DIR" 2>/dev/null || echo "$SRC_DIR")"
   for d in "$WORKDIR"/src-*; do
-    [ -d "$d" ] || continue
-    if [ "$d" != "$SRC_DIR" ]; then
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    D_REAL="$(realpath -m "$d" 2>/dev/null || echo "$d")"
+    if [ "$d" != "$SRC_DIR" ] && [ "$D_REAL" != "$SRC_REAL" ]; then
       echo "[DISK] Freeing space from inactive source tree: $d"
       rm -rf "$d"
     fi
   done
+  command -v fstrim >/dev/null 2>&1 && sudo -n fstrim -av 2>/dev/null || true
   FREE_KB="$(df -Pk "$WORKDIR" | awk 'NR==2 {print $4}')"
   echo "[DISK] Available after cleanup: $((FREE_KB / 1024 / 1024)) GiB"
 fi
@@ -77,8 +80,9 @@ if [ ! -d "$SRC_DIR/.git" ]; then
   git clone --branch "$DEV_BRANCH" --single-branch --filter=blob:none "$DEV_REPO" "$SRC_DIR"
 else
   echo "[1/7] Reusing existing source tree ${SRC_DIR}..."
-  git -C "$SRC_DIR" checkout -- target/linux package/emortal package/boot package/mtk package/kernel/linux feeds.conf.default include/ 2>/dev/null || true
+  git -C "$SRC_DIR" checkout -- target/linux package/base-files package/network/config/wifi-scripts package/emortal package/boot package/mtk package/kernel/linux feeds.conf.default include/ 2>/dev/null || true
 fi
+SRC_DIR="$(cd -P "$SRC_DIR" && pwd)"
 
 if [ -n "$DEV_COMMIT" ]; then
   CURRENT_HEAD="$(git -C "$SRC_DIR" rev-parse HEAD)"
@@ -191,6 +195,16 @@ fi
 
 # 4. Apply targeted upstream slimming & device cleanups
 echo "[4/7] Applying MaoWrt slimming & platform fixups..."
+# Prevent interactive Kconfig stdin hang when u-boot.mk runs 'make oldconfig' after UBOOT_CUSTOMIZE_CONFIG (e.g. uboot-airoha DM_RNG -> CMD_RNG)
+if [ -f include/u-boot.mk ]; then
+  sed -i 's/ oldconfig)$/ olddefconfig)/' include/u-boot.mk
+fi
+# Always enable subdir.mk rebuild_check so Step 8 hollowed dirs (marked with .autoremove) auto-clean & unpack
+# whenever subpackage flags or TARGET_DEPENDENT bin/targets/*/*/packages paths change, without toggling CONFIG_AUTOREMOVE
+if [ -f include/subdir.mk ]; then
+  sed -i 's/^ifdef CONFIG_AUTOREMOVE$/ifneq (1,0)/' include/subdir.mk
+fi
+
 # Remove dead +e2fsprogs and +kmod-usb-storage-extras dependencies from emortal/automount (and migrate +kmod-fs-ntfs -> +kmod-fs-ntfs3 for Linux 6.18+)
 if [ -f package/emortal/automount/Makefile ]; then
   sed -i '/+e2fsprogs/d; /kmod-usb-storage-extras/d; s/+kmod-fs-ntfs$/+kmod-fs-ntfs3/' package/emortal/automount/Makefile
@@ -212,10 +226,62 @@ if [ "$DEV_SOURCE_GROUP" = "237-mtwifi7-6.6" ] && [ -f target/linux/mediatek/ima
   python3 "$MAOWRT_ROOT/patches/237-mtwifi7-6.6/apply_237_mtwifi7_fixes.py" "$MAOWRT_ROOT"
 fi
 
+# On VIKINGYFY Airoha PON (AN7581 / AN7583), fix nand_find_volume empty-stdout exit-0 bypass in
+# airoha_require_ubi_layout() and run layout validation in both platform_check_image and platform_do_upgrade
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-airoha-pon" ] && [ -d target/linux/airoha ]; then
+  python3 "$MAOWRT_ROOT/patches/vikingyfy-airoha-pon/apply_vikingyfy_airoha_pon_fixes.py"
+fi
+
+# On VIKINGYFY MediaTek OpenWrt 2026 (mt7622 / filogic), apply e2fsprogs slimming & dual-stage UBI/eMMC layout guards
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-mtk-owrt" ] && [ -d target/linux/mediatek ]; then
+  python3 "$MAOWRT_ROOT/patches/vikingyfy-mtk-owrt/apply_vikingyfy_mtk_owrt_fixes.py"
+fi
+
+# On VIKINGYFY Qualcomm IPQ50xx OpenWrt 2026 (owrt), enforce strict board_name isolation & dual-stage Fail-Closed layout guards
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommax-owrt" ] && [ -d target/linux/qualcommax/ipq50xx ]; then
+  python3 "$MAOWRT_ROOT/patches/vikingyfy-qualcommax-owrt/apply_vikingyfy_qualcommax_owrt_fixes.py"
+fi
+
 # On VIKINGYFY qualcommax (IPQ60xx / IPQ807x / IPQ50xx ath11k + nss_offload=1), fix open Wi-Fi
-# (encryption='none') peer authorization in NSS wifili on IEEE80211_STA_AUTHORIZED transitions
+# (encryption='none') peer authorization in NSS wifili on IEEE80211_STA_AUTHORIZED transitions,
+# auto-detect active UBI MTD slot (rootfs vs rootfs_1) on ipq60xx NAND boards (Redmi AX5 / 360 V6),
+# and restrict 991_set-network.sh IPv6/ULA initialization strictly to brand-new clean installs
 if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommax" ] && [ -d package/kernel/mac80211/patches/nss/ath11k ]; then
   python3 "$MAOWRT_ROOT/patches/vikingyfy-qualcommax/apply_vikingyfy_qualcommax_fixes.py" "$MAOWRT_ROOT"
+  python3 - <<'PY'
+from pathlib import Path
+
+p = Path("target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh")
+if p.is_file():
+    txt = p.read_text(encoding="utf-8")
+    old_tail = "\tnetgear,wax214|\\\n\tqihoo,360v6)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;"
+    slot_detect = (
+        "\tnetgear,wax214|\\\n\tqihoo,360v6)\n"
+        "\t\tif [ -e /sys/class/ubi/ubi0/mtd_num ]; then\n"
+        "\t\t\tactive_mtd=\"$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null)\"\n"
+        "\t\t\tactive_name=\"$(cat /sys/class/mtd/mtd${active_mtd}/name 2>/dev/null)\"\n"
+        "\t\t\tcase \"$active_name\" in\n"
+        "\t\t\t\trootfs|rootfs_1) CI_UBIPART=\"$active_name\" ;;\n"
+        "\t\t\tesac\n"
+        "\t\tfi\n"
+        "\t\tnand_do_upgrade \"$1\"\n\t\t;;"
+    )
+    if "active_mtd=" not in txt and old_tail in txt:
+        p.write_text(txt.replace(old_tail, slot_detect, 1), encoding="utf-8")
+
+net_init = Path("target/linux/qualcommax/base-files/etc/uci-defaults/991_set-network.sh")
+if net_init.is_file():
+    ntxt = net_init.read_text(encoding="utf-8")
+    guard = (
+        "# Only apply fresh IPv6/ULA defaults when creating a brand-new configuration\n"
+        "if [ ! -f /tmp/maowrt/fresh_install ] || [ -f /tmp/maowrt/restored_from_sysupgrade ]; then\n"
+        "\texit 0\n"
+        "fi\n"
+    )
+    if "/tmp/maowrt/fresh_install" not in ntxt:
+        ntxt = ntxt.replace("#!/bin/sh\n", "#!/bin/sh\n\n" + guard, 1)
+        net_init.write_text(ntxt, encoding="utf-8")
+PY
 fi
 
 # 7DR7299 CPU frequency display polish
@@ -225,9 +291,41 @@ if [ "$DEV_SLUG" = "7dr7299" ] && [ -f package/emortal/autocore/files/generic/cp
       package/emortal/autocore/files/generic/cpuinfo
 fi
 
-# Base-files LAN IP 192.168.6.1 & empty initial root password
+# Base-files LAN IP 192.168.6.1, empty initial root password, & exact preinit fresh-vs-restored markers
 sed -i 's/192\.168\.[0-9]*\.[0-9]*/192.168.6.1/g' package/base-files/files/bin/config_generate
 sed -i -E 's|^root:[^:]*:|root::|' package/base-files/files/etc/shadow
+python3 - <<'PY'
+from pathlib import Path
+
+mount_root = Path("package/base-files/files/lib/preinit/80_mount_root")
+if mount_root.is_file():
+    mtxt = mount_root.read_text(encoding="utf-8")
+    anchor = 'echo "- config restore -"\n'
+    marker_cmd = '\t\tmkdir -p /tmp/maowrt && echo 1 > /tmp/maowrt/restored_from_sysupgrade\n'
+    if anchor in mtxt and "/tmp/maowrt/restored_from_sysupgrade" not in mtxt:
+        mount_root.write_text(mtxt.replace(anchor, anchor + marker_cmd, 1), encoding="utf-8")
+
+cfg_gen = Path("package/base-files/files/bin/config_generate")
+if cfg_gen.is_file():
+    ctxt = cfg_gen.read_text(encoding="utf-8")
+    anchor = "[ -s /etc/config/network -a -s /etc/config/system ] && exit 0\n"
+    fresh_blk = (
+        "if [ ! -f /tmp/maowrt/restored_from_sysupgrade ] && [ ! -f /etc/maowrt_initialized ]; then\n"
+        "\tmkdir -p /tmp/maowrt\n"
+        "\techo 1 > /tmp/maowrt/fresh_install\n"
+        "fi\n"
+    )
+    if anchor in ctxt and "/tmp/maowrt/fresh_install" not in ctxt:
+        cfg_gen.write_text(ctxt.replace(anchor, anchor + fresh_blk, 1), encoding="utf-8")
+
+sysupg_conf = Path("package/base-files/files/etc/sysupgrade.conf")
+if sysupg_conf.is_file():
+    stxt = sysupg_conf.read_text(encoding="utf-8")
+    if "/etc/maowrt_initialized" not in stxt.splitlines():
+        if not stxt.endswith("\n"):
+            stxt += "\n"
+        sysupg_conf.write_text(stxt + "/etc/maowrt_initialized\n", encoding="utf-8")
+PY
 
 # Default Wi-Fi SSIDs -> MaoWrt-2.4G / MaoWrt-5G (/ MaoWrt-6G), open by default:
 # 1) 237 proprietary mtwifi-cfg (MT7981 / MT7986 / MT7988+MT7992)
@@ -240,16 +338,24 @@ if [ -f package/mtk/applications/mtwifi-cfg/files/mtwifi.sh ]; then
     -e 's/OpenWrt-5G/MaoWrt-5G/g' \
     package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
 fi
-# On VIKINGYFY qualcommbe/ipq95xx, auto-detect active UBI MTD slot (rootfs vs rootfs_1)
-# so in-system LuCI sysupgrade works on BOTH stock Xiaomi dual-slot NAND and expanded single-slot U-Boot
-if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommbe" ] && [ -f target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh ]; then
+# On VIKINGYFY qualcommbe (ipq95xx / ipq53xx), auto-detect active UBI MTD slot (rootfs vs rootfs_1)
+# so in-system LuCI sysupgrade works on BOTH dual-slot NAND and expanded single-slot U-Boot,
+# and align GL-BE6500 sysupgrade-tar BOARD_NAME with its DTB compatible[0] ('gl.inet,gl-be6500')
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommbe" ]; then
   python3 - <<'PY'
 from pathlib import Path
-p = Path("target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh")
-txt = p.read_text(encoding="utf-8")
-old_blk = "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;"
-new_blk = (
-    "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n"
+
+ipq53_mk = Path("target/linux/qualcommbe/image/ipq53xx.mk")
+if ipq53_mk.is_file():
+    mk_txt = ipq53_mk.read_text(encoding="utf-8")
+    target_gl = "\tDEVICE_MODEL := GL-BE6500\n"
+    if target_gl in mk_txt and "BOARD_NAME := gl.inet_gl-be6500" not in mk_txt:
+        ipq53_mk.write_text(
+            mk_txt.replace(target_gl, target_gl + "\tBOARD_NAME := gl.inet_gl-be6500\n", 1),
+            encoding="utf-8",
+        )
+
+slot_detect = (
     "\t\tif [ -e /sys/class/ubi/ubi0/mtd_num ]; then\n"
     "\t\t\tactive_mtd=\"$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null)\"\n"
     "\t\t\tactive_name=\"$(cat /sys/class/mtd/mtd${active_mtd}/name 2>/dev/null)\"\n"
@@ -257,21 +363,51 @@ new_blk = (
     "\t\t\t\trootfs|rootfs_1) CI_UBIPART=\"$active_name\" ;;\n"
     "\t\t\tesac\n"
     "\t\tfi\n"
-    "\t\tnand_do_upgrade \"$1\"\n\t\t;;"
 )
-if "active_mtd=" not in txt and old_blk in txt:
-    p.write_text(txt.replace(old_blk, new_blk), encoding="utf-8")
+
+for rel, old_blk, head in [
+    (
+        "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh",
+        "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;",
+        "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n",
+    ),
+    (
+        "target/linux/qualcommbe/ipq53xx/base-files/lib/upgrade/platform.sh",
+        "\txiaomi,be6500|\\\n\txiaomi,be3600-pro-wired-*)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;",
+        "\txiaomi,be6500|\\\n\txiaomi,be3600-pro-wired-*)\n",
+    ),
+]:
+    p = Path(rel)
+    if p.is_file():
+        txt = p.read_text(encoding="utf-8")
+        if "active_mtd=" not in txt and old_blk in txt:
+            p.write_text(txt.replace(old_blk, head + slot_detect + "\t\tnand_do_upgrade \"$1\"\n\t\t;;"), encoding="utf-8")
 PY
 fi
 
 # 2) Mainline mac80211 wifi-scripts (immortalwrt/master & VIKINGYFY qualcommax/qualcommbe)
 if [ -f package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc ]; then
-  python3 - <<'PY'
+  python3 - "$DEV_SOURCE_GROUP" "$DEV_SLUG" <<'PY'
+import sys
 from pathlib import Path
+
+src_group = sys.argv[1]
+dev_slug = sys.argv[2]
+has_vht_iot = dev_slug in ("xiaomi-ax3600", "xiaomi-ax9000", "xiaomi-ax6000")
 p = Path("package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc")
 txt = p.read_text(encoding="utf-8")
 # 2a) Legacy stdout-UCI mac80211.uc (immortalwrt/master & VIKINGYFY main)
-new_expr = 'band_name == "2g" ? "MaoWrt-2.4G" : (band_name == "5g" ? "MaoWrt-5G" : (band_name == "6g" ? "MaoWrt-6G" : "MaoWrt"))'
+# On Xiaomi Wi-Fi 6 boards with an auxiliary 1x1 ath10k VHT AIoT radio (AX3600/AX9000 QCA9887)
+# park auxiliary VHT AIoT radio as MaoWrt-IoT (disabled='1' by default so clients never drop to 1x1 Wi-Fi 5);
+# on full tri-band routers like Linksys MX5300 (4x4 QCA9984 VHT) or MX4200 (dual-5G HE), name the second 5G MaoWrt-5.8G enabled.
+if "let idx = 0;" in txt and "let seen_5g_main = 0;" not in txt:
+    txt = txt.replace("let idx = 0;\n", "let idx = 0;\nlet seen_5g_main = 0;\n", 1)
+is_qca_ax = "true" if has_vht_iot else "false"
+new_expr = (
+    'band_name == "2g" ? "MaoWrt-2.4G" : '
+    f'(band_name == "5g" ? (({is_qca_ax} && substr(htmode, 0, 3) == "VHT") ? "MaoWrt-IoT" : (seen_5g_main++ == 0 ? "MaoWrt-5G" : "MaoWrt-5.8G")) : '
+    '(band_name == "6g" ? "MaoWrt-6G" : "MaoWrt"))'
+)
 for old_lit in ['"ImmortalWrt"', '"OpenWrt"', "'ImmortalWrt'", "'OpenWrt'", "'OWRT'", '"OWRT"']:
     target = f"defaults?.ssid || {old_lit}"
     if target in txt:
@@ -279,15 +415,29 @@ for old_lit in ['"ImmortalWrt"', '"OpenWrt"', "'ImmortalWrt'", "'OpenWrt'", "'OW
 old_enc_block = "set ${si}.encryption='${defaults?.encryption || 'psk2+ccmp'}'\nset ${si}.key='${defaults?.key || '12345678'}'"
 if old_enc_block in txt:
     txt = txt.replace(old_enc_block, "set ${si}.encryption='${defaults?.encryption || encryption}'\nset ${si}.key='${defaults?.key || ''}'")
-# 2b) Direct-ucode-UCI mac80211.uc (VIKINGYFY owrt / OpenWrt 2026+, including Tri-band 2.4G + 5.2G + 5.8G/6G)
+if has_vht_iot and "set ${si}.disabled='0'" in txt:
+    txt = txt.replace(
+        "set ${si}.disabled='0'",
+        "set ${si}.disabled='${(band_name == \"5g\" && substr(htmode, 0, 3) == \"VHT\") ? \"1\" : \"0\"}'",
+    )
+# 2b) Direct-ucode-UCI mac80211.uc (VIKINGYFY owrt / OpenWrt 2026+, including Tri-band 2.4G + 5.2G + 5.8G/6G
+# and auxiliary 1x1 VHT AIoT radio parking ONLY on Xiaomi AX6000)
 if "function default_ssid(band, first_channel)" in txt:
-    if "MaoWrt-2.4G" not in txt:
+    iot_cond = "true" if has_vht_iot else "false"
+    if "let seen_5g_owrt = 0;" not in txt:
         txt = txt.replace(
             "function default_ssid(band, first_channel) {\n",
-            "function default_ssid(band, first_channel) {\n"
-            "\t\tif (!preset)\n"
-            "\t\t\treturn band == '2G' ? 'MaoWrt-2.4G' : (band == '5G' ? 'MaoWrt-5G' : (band == '6G' ? 'MaoWrt-6G' : 'MaoWrt'));\n",
+            "let seen_5g_owrt = 0;\n\tfunction default_ssid(band, first_channel, cur_htmode) {\n"
+            "\t\tif (!preset) {\n"
+            f"\t\t\tif ({iot_cond} && band == '5G' && substr(cur_htmode || '', 0, 3) == 'VHT')\n"
+            "\t\t\t\treturn 'MaoWrt-IoT';\n"
+            "\t\t\treturn band == '2G' ? 'MaoWrt-2.4G' : (band == '5G' ? (seen_5g_owrt++ == 0 ? 'MaoWrt-5G' : 'MaoWrt-5.8G') : (band == '6G' ? 'MaoWrt-6G' : 'MaoWrt'));\n"
+            "\t\t}\n",
         )
+    txt = txt.replace(
+        "default_ssid(band_name, rband.default_channel ?? band.default_channel)",
+        "default_ssid(band_name, rband.default_channel ?? band.default_channel, htmode)",
+    )
     txt = txt.replace("uc(configured_country || 'US')", "uc(configured_country || 'CN')")
     txt = txt.replace(
         "encryption: defaults?.encryption || (sae ? 'sae+ccmp' : 'psk2+ccmp'),",
@@ -297,6 +447,11 @@ if "function default_ssid(band, first_channel)" in txt:
         "key: defaults?.key || (ap_defaults && preset ? preset.key : '12345678'),",
         "key: defaults?.key || (ap_defaults && preset?.key ? preset.key : null),",
     )
+    if has_vht_iot:
+        txt = txt.replace(
+            "disabled: needs_country ? '1' : '0'",
+            "disabled: (needs_country || (band_name == '5G' && substr(htmode || '', 0, 3) == 'VHT')) ? '1' : '0'",
+        )
     txt = txt.replace("'OWRT'", "'MaoWrt'").replace('"OWRT"', '"MaoWrt"')
 p.write_text(txt, encoding="utf-8")
 PY
@@ -402,12 +557,31 @@ if [ "$DEV_USB_LITE" = "1" ]; then
 else
   cat "$MAOWRT_ROOT/configs/no-usb.config" >> .config
 fi
+cat "$MAOWRT_ROOT/$DEV_PLATFORM_CONFIG" >> .config
 cat "$MAOWRT_ROOT/$DEV_DEVICE_CONFIG" >> .config
 make defconfig
 
 echo "[PRE-CHECK] Verifying target & key packages in resolved .config..."
 grep -E "^CONFIG_TARGET_.*DEVICE_${DEV_DEVICE_PROFILE}=y$" .config
 REQUIRED_PKGS=(luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-device-gateway quark-webdav-lite luci-app-store tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn ip-full kmod-tun)
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-airoha-pon" ]; then
+  if [ "$DEV_SUBTARGET" = "an7583" ]; then
+    REQUIRED_PKGS+=(airoha-an7583-npu-firmware)
+  else
+    REQUIRED_PKGS+=(airoha-en7581-npu-firmware)
+  fi
+  REQUIRED_PKGS+=(kmod-airoha-pon-frontend kmod-airoha-xpon airoha-ponctl airoha-pond luci-app-pon luci-i18n-pon-zh-cn luci-app-iptv luci-i18n-iptv-zh-cn bridger fullconenat-sonic)
+fi
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-mtk-owrt" ]; then
+  REQUIRED_PKGS+=(bridger firewall4 kmod-nft-offload fullconenat-sonic fitblk uboot-envtools)
+  if [[ "${DEV_WIFI:-}" != 无\ Wi-Fi* ]]; then
+    if [[ "${DEV_WIFI:-}" == *Wi-Fi\ 7* ]] || [[ "${DEV_WIFI:-}" == *BE* ]]; then
+      REQUIRED_PKGS+=(kmod-mt7996e wpad-openssl wifi-scripts iwinfo)
+    else
+      REQUIRED_PKGS+=(kmod-mt7915e wpad-openssl wifi-scripts iwinfo)
+    fi
+  fi
+fi
 if [ "${DEV_STORAGE_TYPE:-nand}" = "emmc" ]; then
   REQUIRED_PKGS+=(kmod-fs-f2fs mkf2fs f2fsck)
   if [ "$DEV_TARGET" = "mediatek" ]; then
@@ -430,6 +604,12 @@ if grep -qE '^CONFIG_FEED_istore=[ym]$' .config; then
   echo "[FATAL] CONFIG_FEED_istore must be disabled in .config so distfeeds.conf/distfeeds.list contains no 404 /istore URL!" >&2
   exit 1
 fi
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-airoha-pon" ]; then
+  if grep -rq 'if ! nand_find_volume' target/linux/airoha/*/base-files/lib/upgrade/platform.sh 2>/dev/null; then
+    echo "[FATAL] Unpatched 'if ! nand_find_volume' found in target/linux/airoha platform.sh (allows missing UBI volumes)!" >&2
+    exit 1
+  fi
+fi
 if grep -q '^CONFIG_PACKAGE_kmod-ath11k=y$' .config && { grep -qE '^CONFIG_ATH11K_NSS_SUPPORT=y$' .config || grep -q 'MODPARAMS\.ath11k:=.*nss_offload=1' package/kernel/mac80211/ath.mk 2>/dev/null; }; then
   if ! grep -rqE 'ath11k_nss_set_peer_auth_flag|nss_wifi_peer_authorize' package/kernel/mac80211/patches/ 2>/dev/null; then
     echo "[FATAL] ath11k NSS offload is enabled, but mac80211 patches lack STA_AUTHORIZED NSS peer authorization (open Wi-Fi encryption='none' will drop 100% RX/DHCP packets)!" >&2
@@ -442,8 +622,15 @@ echo "[6/7] Downloading package tarballs to persistent dl/..."
 make download -j8
 find "$DL_CACHE_DIR" -maxdepth 1 -type f -size 0 -print -delete || true
 
-echo "[6/7] Cleaning target rootfs staging & MTK chipset drivers for clean profile switch..."
-rm -rf "$SRC_DIR"/staging_dir/target-*/root-* "$SRC_DIR"/build_dir/target-*/root-* "$SRC_DIR"/bin/targets/*
+echo "[6/7] Cleaning target rootfs staging & top-level target images for clean profile switch..."
+rm -rf "$SRC_DIR"/staging_dir/target-*/root-* "$SRC_DIR"/build_dir/target-*/root-*
+for fw_glob in "$SRC_DIR"/build_dir/target-*/ipq-wifi-* \
+               "$SRC_DIR"/build_dir/target-*/linux-firmware-* \
+               "$SRC_DIR"/build_dir/target-*/ath11k-firmware-* \
+               "$SRC_DIR"/build_dir/target-*/ath10k-firmware-*; do
+  [ -d "$fw_glob" ] && [ -f "$fw_glob/.autoremove" ] && rm -rf "$fw_glob"
+done
+[ -d "$SRC_DIR/bin/targets" ] && find "$SRC_DIR/bin/targets" -maxdepth 3 -type f -delete 2>/dev/null || true
 if [ -d "$SRC_DIR/package/mtk/drivers" ]; then
   for mtk_drv in mt_wifi mt_hwifi mt_wifi7 warp conninfra wifi-profile; do
     [ -d "$SRC_DIR/package/mtk/drivers/$mtk_drv" ] && make "package/mtk/drivers/$mtk_drv/clean" >/dev/null 2>&1 || true
@@ -451,15 +638,19 @@ if [ -d "$SRC_DIR/package/mtk/drivers" ]; then
 fi
 [ -d "$SRC_DIR/package/mtk/applications/mtwifi-cfg" ] && make "package/mtk/applications/mtwifi-cfg/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/network/config/wifi-scripts" ] && make "package/network/config/wifi-scripts/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/emortal/autocore" ] && make "package/emortal/autocore/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/base-files" ] && make "package/base-files/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/utils/fitblk" ] && make "package/utils/fitblk/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/boot/uboot-envtools" ] && make "package/boot/uboot-envtools/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/kernel/linux" ] && make "package/kernel/linux/clean" >/dev/null 2>&1 || true
+rm -rf "$SRC_DIR"/staging_dir/packages/* "$SRC_DIR"/staging_dir/target-*/pkginfo/linux.* 2>/dev/null || true
 
 echo "[6/7] Compiling MaoWrt for ${DEV_NAME} with $(nproc) threads..."
 export CCACHE_DIR
 export PATH="$SRC_DIR/staging_dir/hostpkg/bin:$SRC_DIR/staging_dir/host/bin:$PATH"
-if ! make -j"$(nproc)"; then
+if ! make -j"$(nproc)" < /dev/null; then
   echo "[RETRY] Multi-threaded compile hit an error; retrying single-threaded with V=s..."
-  make -j1 V=s
+  make -j1 V=s < /dev/null
 fi
 
 # 7. Collect artifacts, normalize filenames to maowrt-*, & run strict self-check report
@@ -484,20 +675,30 @@ SYSUPG_EXT=".bin"
 [[ "$SYSUPG_RAW" == *.itb ]] && SYSUPG_EXT=".itb"
 cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade${SYSUPG_EXT}"
 
-FACTORY_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-factory.bin" -o -name "*${DEV_DEVICE_PROFILE}-factory.bin" \) | sort | head -n1 || true)"
-if [ -n "$FACTORY_RAW" ]; then
-  cp -f "$FACTORY_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-factory.bin"
-fi
+# MaoWrt single-firmware packaging policy: only keep extra factory/initramfs/bootloader artifacts when KEEP_EXTRA_IMAGES=1
+if [ "${KEEP_EXTRA_IMAGES:-0}" = "1" ]; then
+  FACTORY_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-factory.bin" -o -name "*${DEV_DEVICE_PROFILE}-factory.bin" \) | sort | head -n1 || true)"
+  if [ -n "$FACTORY_RAW" ]; then
+    cp -f "$FACTORY_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-factory.bin"
+  fi
 
-FACTORY_UBI_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-factory.ubi" -o -name "*${DEV_DEVICE_PROFILE}-factory.ubi" \) | sort | head -n1 || true)"
-if [ -n "$FACTORY_UBI_RAW" ]; then
-  cp -f "$FACTORY_UBI_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-factory.ubi"
-fi
+  FACTORY_UBI_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-factory.ubi" -o -name "*${DEV_DEVICE_PROFILE}-factory.ubi" \) | sort | head -n1 || true)"
+  if [ -n "$FACTORY_UBI_RAW" ]; then
+    cp -f "$FACTORY_UBI_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-factory.ubi"
+  fi
 
-INITRAMFS_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-initramfs-*" \) | sort | head -n1 || true)"
-if [ -n "$INITRAMFS_RAW" ]; then
-  INIT_SUFFIX="${INITRAMFS_RAW##*${DEV_DEVICE_PROFILE}-}"
-  cp -f "$INITRAMFS_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-${INIT_SUFFIX}"
+  INITRAMFS_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-initramfs-*" -o -name "*${DEV_DEVICE_PROFILE}-recovery.itb" \) | sort | head -n1 || true)"
+  if [ -n "$INITRAMFS_RAW" ]; then
+    INIT_SUFFIX="${INITRAMFS_RAW##*${DEV_DEVICE_PROFILE}-}"
+    cp -f "$INITRAMFS_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-${INIT_SUFFIX}"
+  fi
+
+  for boot_art in bl31-uboot.fip preloader.bin; do
+    BOOT_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f -name "*${DEV_DEVICE_PROFILE}-${boot_art}" | sort | head -n1 || true)"
+    if [ -n "$BOOT_RAW" ]; then
+      cp -f "$BOOT_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-${boot_art}"
+    fi
+  done
 fi
 
 MANIFEST_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f -name "*${DEV_DEVICE_PROFILE}.manifest" | sort | head -n1 || true)"
@@ -525,4 +726,50 @@ python3 "$MAOWRT_ROOT/scripts/verify_build.py" \
   --kernel-bin "$KERNEL_BIN"
 
 (cd "$OUT_DIR" && shasum -a 256 maowrt-* REPORT.md manifest-entry.json > SHA256SUMS.txt 2>/dev/null || sha256sum maowrt-* REPORT.md manifest-entry.json > SHA256SUMS.txt)
+
+# 8. Mandatory post-build intermediate cleanup & VM sparse disk reclamation (256GB Mac Mini rule)
+if [ "${SKIP_POST_CLEAN:-0}" != "1" ]; then
+  echo "[CLEANUP] Reclaiming intermediate build_dir objects (preserving stamps, staging_dir & hot kernel tree)..."
+  hollow_completed_dir() {
+    local d="$1"
+    [ -d "$d" ] && [ -f "$d/.built" ] || return 0
+    touch -r "$d/.built" "$d/.autoremove" 2>/dev/null || true
+    find "$d" -mindepth 1 -maxdepth 1 \
+      ! -name ".*" \
+      ! -name "version.date" \
+      -exec rm -rf {} +
+  }
+
+  for parent in "$SRC_DIR"/build_dir/host "$SRC_DIR"/build_dir/hostpkg "$SRC_DIR"/build_dir/toolchain-* "$SRC_DIR"/build_dir/target-*/host; do
+    [ -d "$parent" ] || continue
+    for pkgd in "$parent"/*; do
+      [ -d "$pkgd" ] && hollow_completed_dir "$pkgd"
+    done
+  done
+
+  for tdir in "$SRC_DIR"/build_dir/target-*; do
+    [ -d "$tdir" ] || continue
+    for pkgd in "$tdir"/*; do
+      [ -d "$pkgd" ] || continue
+      case "$(basename "$pkgd")" in
+        linux-*|host|root*|stamp*|pkginfo*|ipq-wifi-*|ath11k-firmware-*|ath10k-firmware-*) continue ;;
+      esac
+      hollow_completed_dir "$pkgd"
+    done
+  done
+
+  rm -rf "$SRC_DIR"/staging_dir/target-*/root-* \
+         "$SRC_DIR"/build_dir/target-*/root-* \
+         "$SRC_DIR"/tmp/stage-* \
+         /tmp/maofan-* /tmp/luci-* /tmp/audit-* /tmp/sq-* 2>/dev/null || true
+  find "$DL_CACHE_DIR" -maxdepth 1 -type f \( -size 0 -o -name "*.dl" \) -delete 2>/dev/null || true
+
+  if command -v fstrim >/dev/null 2>&1; then
+    echo "[CLEANUP] Running fstrim to return freed sparse blocks to host SSD..."
+    sudo -n fstrim -av 2>/dev/null || true
+  fi
+  POST_FREE_KB="$(df -Pk "$WORKDIR" | awk 'NR==2 {print $4}')"
+  echo "[CLEANUP] Available on $WORKDIR after post-build trim: $((POST_FREE_KB / 1024 / 1024)) GiB"
+fi
+
 echo "[DONE] MaoWrt-named artifacts & self-check report saved to: $OUT_DIR"
