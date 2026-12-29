@@ -1186,6 +1186,8 @@ def main() -> int:
                     "bin/config_generate",
                     "etc/shadow",
                     "etc/sysupgrade.conf",
+                    "lib/upgrade/stage2",
+                    "lib/upgrade/common.sh",
                     "lib/upgrade/platform.sh",
                     "lib/upgrade/nand.sh",
                 ]
@@ -1222,6 +1224,44 @@ def main() -> int:
                 sb_errs, sb_checks = verify_restore_and_offload_sandbox(ext_dir, sq_list)
                 errors.extend(sb_errs)
                 rootfs_checks.extend(sb_checks)
+                if is_disk_target:
+                    stage2_p = ext_dir / "lib/upgrade/stage2"
+                    u_common_p = ext_dir / "lib/upgrade/common.sh"
+                    u_plat_p = ext_dir / "lib/upgrade/platform.sh"
+                    if not (stage2_p.is_file() and u_common_p.is_file() and u_plat_p.is_file()):
+                        errors.append("SquashFS missing lib/upgrade/{stage2,common.sh,platform.sh} for Stage-2 RAMFS verification!")
+                    else:
+                        import shlex
+
+                        st2_txt = stage2_p.read_text(encoding="utf-8", errors="replace")
+                        uc_txt = u_common_p.read_text(encoding="utf-8", errors="replace")
+                        up_txt = u_plat_p.read_text(encoding="utf-8", errors="replace")
+                        m_loop = re.search(r"for binary in (.*?)\n\s*do\s", st2_txt, re.S)
+                        avail_bins: set[str] = set()
+                        if m_loop:
+                            raw_toks = shlex.split(m_loop.group(1).replace("\\\n", " "))
+                            avail_bins.update(Path(t).name for t in raw_toks if not t.startswith("$"))
+                            if "$RAMFS_COPY_BIN" in raw_toks:
+                                m_rcb = re.search(r'''^RAMFS_COPY_BIN=['"]([^'"]*)['"]''', up_txt, re.M)
+                                if m_rcb:
+                                    avail_bins.update(Path(t).name for t in m_rcb.group(1).split())
+                        req_bins: set[str] = set()
+                        if re.search(r"\|\s*tr\s", uc_txt):
+                            req_bins.add("tr")
+                        if "maowrt_rockchip_validate_target" in up_txt and "dt_compat=" in up_txt:
+                            req_bins.update(("tr", "head"))
+                        missing_ramfs = sorted(req_bins - avail_bins)
+                        absent_rootfs = sorted(
+                            b
+                            for b in req_bins
+                            if not any(f"/{d}/{b}" in sq_list for d in ("usr/bin", "bin", "sbin", "usr/sbin"))
+                        )
+                        if missing_ramfs or absent_rootfs:
+                            errors.append(
+                                f"Stage-2 RAMFS missing required upgrade binaries: missing_from_ramfs={missing_ramfs}, absent_from_rootfs={absent_rootfs}!"
+                            )
+                        else:
+                            rootfs_checks.append(f"`Stage2 RAMFS 工具链 ({'+'.join(sorted(req_bins))})` ✅")
                 if is_modem:
                     ubi_errs, ubi_checks = verify_airoha_layout_guard_sandbox(ext_dir, dev)
                     errors.extend(ubi_errs)

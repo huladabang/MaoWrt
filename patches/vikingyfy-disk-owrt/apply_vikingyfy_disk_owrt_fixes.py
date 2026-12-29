@@ -619,7 +619,7 @@ legacy_sdcard_copy_config() {
 
 
 HARDENED_ROCKCHIP_PLATFORM_SH = r'''REQUIRE_IMAGE_METADATA=1
-RAMFS_COPY_BIN='fwtool'
+RAMFS_COPY_BIN='fwtool tr head'
 RAMFS_COPY_DATA='/etc/board.json'
 
 # MAOWRT_HARDENED_ROCKCHIP_PLATFORM
@@ -770,7 +770,7 @@ platform_do_upgrade() {
 '''
 
 
-HARDENED_X86_PLATFORM_SH = r'''RAMFS_COPY_BIN='grub-bios-setup grub-editenv'
+HARDENED_X86_PLATFORM_SH = r'''RAMFS_COPY_BIN='grub-bios-setup grub-editenv tr'
 
 # MAOWRT_HARDENED_X86_EFI_PLATFORM
 find_partname_dev() {
