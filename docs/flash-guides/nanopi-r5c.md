@@ -29,7 +29,7 @@
      printf '%-12s start=%-10s sectors=%s\n' "${b##*/}" "$(cat "$b/start" 2>/dev/null || echo -)" "$(cat "$b/size" 2>/dev/null || echo -)"
    done
    ```
-   - **必须全部满足**：`board_name` 与 `dt_compat` 均严格为 **`friendlyarm,nanopi-r5c`**，显示 `MTD check: OK`，当前活动启动盘存在 `p1`、`p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）。
+   - **必须全部满足**：`board_name` 与 `dt_compat` 均严格为 **`friendlyarm,nanopi-r5c`**，显示 `MTD check: OK`，当前活动启动盘存在 `p1`、`p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）。**双介质同签名防误写提示**：若内置 eMMC 与卡槽内的 TF 卡同时刷有默认签名（`PARTUUID=5452574f-02`）的 OpenWrt 镜像，在线升级内置 eMMC 前请先拔出闲置的 OpenWrt TF 卡，避免跨介质命中。
    - 在 LuCI「系统 → 备份与升级」上传 `maowrt-*-nanopi-r5c-squashfs-sysupgrade.img.gz`；**首次跨固件迁移取消勾选「保留配置」**，严禁 `-F` 强刷。
 
 ## 二、受控环境首次初始化与默认网口

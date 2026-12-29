@@ -246,6 +246,14 @@ def apply_cmd(tokens):
         for ek in [ek for ek in db if ek == k or ek.startswith(k + ".")]:
             del db[ek]
         return 0
+    if op == "show":
+        pfx = tokens[1] if len(tokens) >= 2 else ""
+        for ek in sorted(db):
+            if not pfx or ek == pfx or ek.startswith(pfx + "."):
+                val = db[ek]
+                sval = " ".join(val) if isinstance(val, list) else str(val)
+                print(f"{ek}={sval}")
+        return 0
     if op == "commit":
         return 0
     return 0
@@ -1171,6 +1179,7 @@ def main() -> int:
                     "etc/opkg/distfeeds.conf",
                     "etc/apk/repositories.d/distfeeds.list",
                     "etc/hotplug.d/block/20-smb",
+                    "etc/hotplug.d/net/99-maowrt-usbwan",
                     "etc/uci-defaults/99-maowrt-defaults",
                     "etc/uci-defaults/991_set-network.sh",
                     "lib/preinit/80_mount_root",
@@ -1219,6 +1228,16 @@ def main() -> int:
                     rootfs_checks.extend(ubi_checks)
                 if smb_hotplug_txt and ("mmcblk*)" in smb_hotplug_txt or "\twait_for_init" in smb_hotplug_txt):
                     errors.append("SquashFS /etc/hotplug.d/block/20-smb still contains mmcblk* / wait_for_init hotplug deadlock!")
+                usbwan_hp_file = ext_dir / "etc/hotplug.d/net/99-maowrt-usbwan"
+                if dev["usb_lite"]:
+                    if not usbwan_hp_file.is_file():
+                        errors.append("SquashFS missing /etc/hotplug.d/net/99-maowrt-usbwan on usb_lite=true device!")
+                    else:
+                        usbwan_hp_txt = usbwan_hp_file.read_text(encoding="utf-8", errors="replace")
+                        if "is_assigned_elsewhere" not in usbwan_hp_txt:
+                            errors.append("SquashFS /etc/hotplug.d/net/99-maowrt-usbwan missing is_assigned_elsewhere() LAN/WAN hijack guard!")
+                        else:
+                            rootfs_checks.append("`99-maowrt-usbwan` (防抢占 LAN/WAN USB 网卡保护) ✅")
                 if "kmod-ath11k" in pkgs and "kmod-qca-nss-drv" in pkgs:
                     ath11k_mod_file = ext_dir / "etc/modules.d/ath11k"
                     ath11k_mod_txt = ath11k_mod_file.read_text(encoding="utf-8", errors="replace") if ath11k_mod_file.is_file() else ""

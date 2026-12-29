@@ -3,7 +3,8 @@
 MaoWrt Release Packager & Structured manifest.json Generator (for GitHub Releases & mao.fan/rom).
 
 Produces in --dist-dir:
-  - maowrt-<tag>-<slug>-squashfs-sysupgrade.<bin|itb>  (standardized firmware filenames)
+  - maowrt-<tag>-<slug>-squashfs-sysupgrade.<bin|itb|img.gz>
+    or maowrt-<tag>-<slug>-squashfs-combined-efi.img.gz (standardized firmware filenames)
   - maowrt-<tag>-<slug>-squashfs-factory.bin           (optional U-Boot factory image when built)
   - maowrt-<tag>-<slug>.manifest                       (installed package list)
   - maowrt-<tag>-flash-guides.tar.gz                   (archived per-device flash guides & reports)
@@ -14,6 +15,7 @@ Produces in --dist-dir:
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tarfile
@@ -109,8 +111,20 @@ def main() -> int:
                 print(f"[FATAL] Firmware file missing: {orig_fw}", file=sys.stderr)
                 return 2
 
-            ext = ".itb" if orig_fw.name.endswith(".itb") else ".bin"
-            norm_fw_name = f"maowrt-{tag}-{slug}-squashfs-sysupgrade{ext}"
+            if orig_fw.name.endswith("-squashfs-combined-efi.img.gz"):
+                fw_suffix = "-squashfs-combined-efi.img.gz"
+            elif orig_fw.name.endswith("-squashfs-sysupgrade.img.gz"):
+                fw_suffix = "-squashfs-sysupgrade.img.gz"
+            elif orig_fw.name.endswith(".itb"):
+                fw_suffix = "-squashfs-sysupgrade.itb"
+            else:
+                fw_suffix = "-squashfs-sysupgrade.bin"
+            m_ver = re.match(
+                r"^maowrt-(v[^-]+)-" + re.escape(slug) + r"-squashfs-(?:sysupgrade\.(?:bin|itb|img\.gz)|combined-efi\.img\.gz)$",
+                orig_fw.name,
+            )
+            item_ver = m_ver.group(1) if m_ver else tag
+            norm_fw_name = f"maowrt-{item_ver}-{slug}{fw_suffix}"
             norm_fw_dst = dist_dir / norm_fw_name
             shutil.copyfile(orig_fw, norm_fw_dst)
 
@@ -124,7 +138,7 @@ def main() -> int:
             norm_factory_name = ""
             factory_sha = ""
             if orig_factories:
-                norm_factory_name = f"maowrt-{tag}-{slug}-squashfs-factory.bin"
+                norm_factory_name = f"maowrt-{item_ver}-{slug}-squashfs-factory.bin"
                 shutil.copyfile(orig_factories[0], dist_dir / norm_factory_name)
                 factory_sha = sha256_file(dist_dir / norm_factory_name)
 
@@ -132,7 +146,7 @@ def main() -> int:
             orig_manifests = sorted(dev_out.glob("*.manifest"))
             norm_manifest_name = ""
             if orig_manifests:
-                norm_manifest_name = f"maowrt-{tag}-{slug}.manifest"
+                norm_manifest_name = f"maowrt-{item_ver}-{slug}.manifest"
                 shutil.copyfile(orig_manifests[0], dist_dir / norm_manifest_name)
 
             report_src = dev_out / "REPORT.md"
@@ -145,6 +159,7 @@ def main() -> int:
             device_record = {
                 "slug": slug,
                 "web_slug": dev.get("web_slug", slug),
+                "device_type": dev.get("device_type", "router"),
                 "name": dev["name"],
                 "vendor": dev["vendor"],
                 "model": dev["model"],
@@ -157,7 +172,7 @@ def main() -> int:
                 "usb_lite": dev["usb_lite"],
                 "branch": dev["branch"],
                 "kernel": entry["kernel"],
-                "version": tag,
+                "version": item_ver,
                 "filename": norm_fw_name,
                 "size_bytes": entry["size_bytes"],
                 "size_mib": entry["size_mib"],
@@ -185,8 +200,15 @@ def main() -> int:
                 device_record["mirror_factory_download_url"] = f"{mirror_prefix}{fac_url}"
         elif slug in prev_by_slug:
             prev = prev_by_slug[slug]
-            ext = ".itb" if prev["filename"].endswith(".itb") else ".bin"
-            norm_fw_name = f"maowrt-{tag}-{slug}-squashfs-sysupgrade{ext}"
+            if prev["filename"].endswith("-squashfs-combined-efi.img.gz"):
+                fw_suffix = "-squashfs-combined-efi.img.gz"
+            elif prev["filename"].endswith("-squashfs-sysupgrade.img.gz"):
+                fw_suffix = "-squashfs-sysupgrade.img.gz"
+            elif prev["filename"].endswith(".itb"):
+                fw_suffix = "-squashfs-sysupgrade.itb"
+            else:
+                fw_suffix = "-squashfs-sysupgrade.bin"
+            norm_fw_name = f"maowrt-{tag}-{slug}{fw_suffix}"
             norm_fw_dst = dist_dir / norm_fw_name
             print(f"[MERGE] Carrying forward verified firmware for {slug} from {prev['download_url']}...")
             download_file(prev["download_url"], norm_fw_dst)
@@ -206,6 +228,7 @@ def main() -> int:
             device_record = {
                 "slug": slug,
                 "web_slug": dev.get("web_slug", slug),
+                "device_type": dev.get("device_type", "router"),
                 "name": dev["name"],
                 "vendor": dev["vendor"],
                 "model": dev["model"],
@@ -313,12 +336,12 @@ def main() -> int:
 
     # Generate rich Markdown RELEASE_NOTES.md
     notes = [
-        f"## MaoWrt `{tag}` 统一纯净定制固件发布（共 {len(manifest_devices)} 款 Wi-Fi 6 / Wi-Fi 7 机型）",
+        f"## MaoWrt `{tag}` 路由器与有线网关社区测试固件（共 {len(manifest_devices)} 款）",
         "",
-        "- **固件定位**：猫点饭（[mao.fan/rom](https://mao.fan/rom)）精选 Wi-Fi 6 / Wi-Fi 7 路由器纯净高颜值固件（全链路统一 `maowrt-*` 命名）",
-        "- **默认管理地址**：`http://192.168.6.1`（用户名 `root`，**初始密码为空**）",
-        "- **默认无线名称**：`MaoWrt-2.4G` / `MaoWrt-5G`（初始开放无密码，进后台后请及时设置）",
-        "- **大内存 / 大闪存兼容**：同型号 `512MB / 1GB / 2GB` 大内存版本（如磊科 N60 Pro 2GB 版、改机 1GB 版）由底层 BL2 + U-Boot FDT 动态识别，**共用同一固件自动吃满全部物理内存**；不同物理闪存容量或介质版本（如 `Cudy TR3000 128MB` vs `256MB 版`、`RAX3000M 64G eMMC 算力版` vs `128M NAND 普通版`）均提供**独立专版固件**。",
+        "- **固件定位**：猫点饭（[mao.fan/rom](https://mao.fan/rom)）路由器、有线网关与光猫社区测试固件（仅限同板名、同存储介质、同分区布局系统内升级，全链路统一 `maowrt-*` 命名）",
+        "- **默认管理地址**：`http://192.168.6.1`（用户名 `root`，**初始密码为空**，请在受控有线环境首次登录后立即修改）",
+        "- **默认无线说明**：无线机型默认初始开放无密码（双频机型为 `MaoWrt-2.4G` / `MaoWrt-5G`，三频机型另含 `MaoWrt-5.8G` / `MaoWrt-6G`，纯有线网关与无 Wi-Fi 光猫无无线射频；具体网口与无线参数请以各机型单机升级说明为准）",
+        "- **存储与变体隔离**：不同物理闪存容量、介质或分区布局版本（如 `Cudy TR3000 128MB` vs `256MB 版`、`RAX3000M / XR30 eMMC 算力版` vs `128M NAND 普通版`）均提供**独立专版固件**，升级前请严格按单机说明只读核对 `board_name` 与实际分区起点/容量。",
         "- **内置核心生态**：`luci-theme-maofan`（猫点饭仪表盘 + 内置纯 C `maofan-stun` NAT 检测）、`luci-app-device-gateway`（旁路由按设备指定网关）、`quark-webdav-lite`（轻量夸克 WebDAV）、`luci-app-store`（iStore 商店）、`tailscale` + `luci-app-tailscale-community`（`VPN → Tailscale` 中文图形界面）、同源内核 `kmod-tun` / `kmod-nft-tproxy` / `FullCone NAT1`、国内高校智能软件源镜像。",
         "- **纯净合规门禁**：**0 预置代理插件 / 0 Ruby 冗余**，全部机型均通过 RootFS 解包与剩余空间红线硬核验。",
         "",

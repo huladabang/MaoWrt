@@ -32,7 +32,7 @@
    ```
    - **必须全部满足**：
      - `board_name` 与 `dt_compat` 均严格为 **`lunzn,fastrhino-r68s`**，显示 `MTD check: OK`；
-     - `boot root` 为主线 MBR 双分区布局（`root=PARTUUID=xxxxxxxx-02`），当前活动启动盘存在 `p1`（`start=65536`）与 `p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）（若看到多个 `PARTNAME=uboot/boot/rootfs/userdata` 原厂 GPT 分区说明仍为原厂分区表，请立即停止！）。
+     - `boot root` 为主线 MBR 双分区布局（`root=PARTUUID=xxxxxxxx-02`），当前活动启动盘存在 `p1`（`start=65536`）与 `p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）（若看到多个 `PARTNAME=uboot/boot/rootfs/userdata` 原厂 GPT 分区说明仍为原厂分区表，请立即停止！）；若内置 eMMC 与卡槽内 TF 卡同时刷有默认签名（`PARTUUID=5452574f-02`）的 OpenWrt 镜像，在线升级内置 eMMC 前请先拔出闲置的 OpenWrt TF 卡。
    - 在 LuCI「系统 → 备份与升级」上传 `maowrt-*-fastrhino-r68s-squashfs-sysupgrade.img.gz`；**首次跨固件或从 `compat_version 1.0` 迁移时必须取消勾选「保留配置」**，严禁 `-F` 强刷。
 
 ## 二、受控环境首次初始化与默认网口

@@ -2,7 +2,9 @@
 # =====================================================================
 # MaoWrt Plug-and-Play USB Tethering Hotplug (99-maowrt-usbwan)
 # Automatically binds network.usbwan to any newly inserted USB network
-# adapter (usb0 / wwan0 / USB ethX from Android RNDIS or 4G/5G Dongle)
+# adapter (usb0 / wwan0 / USB ethX from Android RNDIS or 4G/5G Dongle),
+# while strictly skipping onboard USB LAN NICs (e.g. NanoPi R2S eth1)
+# and any USB NIC already assigned to lan / br-lan / wan / other UCI interfaces.
 # =====================================================================
 
 [ "$SUBSYSTEM" = "net" ] || exit 0
@@ -21,7 +23,30 @@ esac
 
 uci -q get network.usbwan >/dev/null 2>&1 || exit 0
 
+# Never hijack an interface already assigned to br-lan / lan / wan / any non-usbwan UCI section
+is_assigned_elsewhere() {
+	local target="$1" tok idx=0 sec_name dev ports
+	# 1. Check all named & unnamed bridge/VLAN device port & ifname lists (e.g. br-lan ports)
+	while uci -q get "network.@device[$idx]" >/dev/null 2>&1; do
+		ports="$(uci -q get "network.@device[$idx].ports" 2>/dev/null) $(uci -q get "network.@device[$idx].ifname" 2>/dev/null)"
+		for tok in $ports; do
+			[ "${tok%%[:.]*}" = "$target" ] && return 0
+		done
+		idx=$((idx + 1))
+	done
+	# 2. Check all network interface sections except usbwan itself
+	for sec_name in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
+		[ "$sec_name" = "usbwan" ] && continue
+		dev="$(uci -q get "network.${sec_name}.device" 2>/dev/null) $(uci -q get "network.${sec_name}.ifname" 2>/dev/null)"
+		for tok in $dev; do
+			[ "${tok%%[:.]*}" = "$target" ] && return 0
+		done
+	done
+	return 1
+}
+
 if [ "$ACTION" = "add" ]; then
+	is_assigned_elsewhere "$INTERFACE" && exit 0
 	cur_dev="$(uci -q get network.usbwan.device)"
 	if [ "$cur_dev" != "$INTERFACE" ]; then
 		uci -q set "network.usbwan.device=$INTERFACE"
