@@ -49,7 +49,17 @@ def main() -> int:
     ap.add_argument(
         "--merge-from-manifest-url",
         default="",
-        help="Optional live manifest.json URL to carry forward devices not rebuilt in this partial run",
+        help="Optional live manifest.json URL or local file path to carry forward devices not rebuilt in this partial run",
+    )
+    ap.add_argument(
+        "--slugs",
+        default="",
+        help="Optional comma-separated device slugs to package as an explicit release subset",
+    )
+    ap.add_argument(
+        "--only-built",
+        action="store_true",
+        help="Package only devices that have local output/<slug>/manifest-entry.json (or merged entries)",
     )
     args = ap.parse_args()
 
@@ -60,20 +70,38 @@ def main() -> int:
     repo = args.repo.strip()
 
     cfg = json.loads((maowrt_root / "devices.json").read_text(encoding="utf-8"))
+    if args.slugs.strip():
+        wanted_slugs = {s.strip() for s in args.slugs.split(",") if s.strip()}
+        unknown_slugs = sorted(wanted_slugs - {d["slug"] for d in cfg["devices"]})
+        if unknown_slugs:
+            print(f"[FATAL] Unknown --slugs not in devices.json: {unknown_slugs}", file=sys.stderr)
+            return 2
+        cfg["devices"] = [d for d in cfg["devices"] if d["slug"] in wanted_slugs]
 
     prev_by_slug: dict[str, dict] = {}
     if args.merge_from_manifest_url.strip():
         m_url = args.merge_from_manifest_url.strip()
         try:
-            req = urllib.request.Request(m_url, headers={"User-Agent": "MaoWrt-Release-Packager/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                prev_manifest = json.loads(resp.read().decode("utf-8"))
+            m_path = Path(m_url)
+            if m_path.is_file():
+                prev_manifest = json.loads(m_path.read_text(encoding="utf-8"))
+            else:
+                req = urllib.request.Request(m_url, headers={"User-Agent": "MaoWrt-Release-Packager/1.0"})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    prev_manifest = json.loads(resp.read().decode("utf-8"))
             for item in prev_manifest.get("devices", []):
                 if item.get("status") == "PASS" and item.get("slug"):
                     prev_by_slug[item["slug"]] = item
             print(f"[MERGE] Loaded {len(prev_by_slug)} existing device(s) from {m_url}")
         except Exception as exc:
             print(f"[WARN] Could not load previous manifest from {m_url}: {exc}", file=sys.stderr)
+
+    if args.only_built:
+        cfg["devices"] = [
+            d
+            for d in cfg["devices"]
+            if (output_root / d["slug"] / "manifest-entry.json").is_file() or d["slug"] in prev_by_slug
+        ]
 
     if dist_dir.exists():
         shutil.rmtree(dist_dir)
@@ -208,9 +236,14 @@ def main() -> int:
                 fw_suffix = "-squashfs-sysupgrade.itb"
             else:
                 fw_suffix = "-squashfs-sysupgrade.bin"
-            norm_fw_name = f"maowrt-{tag}-{slug}{fw_suffix}"
+            m_prev_ver = re.match(
+                r"^maowrt-(v[^-]+)-" + re.escape(slug) + r"-squashfs-(?:sysupgrade\.(?:bin|itb|img\.gz)|combined-efi\.img\.gz)$",
+                prev["filename"],
+            )
+            item_ver = (prev.get("version") or "").strip() or (m_prev_ver.group(1) if m_prev_ver else tag)
+            norm_fw_name = f"maowrt-{item_ver}-{slug}{fw_suffix}"
             norm_fw_dst = dist_dir / norm_fw_name
-            print(f"[MERGE] Carrying forward verified firmware for {slug} from {prev['download_url']}...")
+            print(f"[MERGE] Carrying forward verified firmware for {slug} ({item_ver}) from {prev['download_url']}...")
             download_file(prev["download_url"], norm_fw_dst)
             fw_sha = sha256_file(norm_fw_dst)
             if fw_sha != prev["sha256"]:
@@ -219,7 +252,7 @@ def main() -> int:
 
             norm_manifest_name = ""
             if prev.get("package_manifest_url"):
-                norm_manifest_name = f"maowrt-{tag}-{slug}.manifest"
+                norm_manifest_name = f"maowrt-{item_ver}-{slug}.manifest"
                 download_file(prev["package_manifest_url"], dist_dir / norm_manifest_name)
 
             dl_url = f"{dl_base}/{norm_fw_name}"
@@ -241,7 +274,7 @@ def main() -> int:
                 "usb_lite": dev["usb_lite"],
                 "branch": dev["branch"],
                 "kernel": prev["kernel"],
-                "version": tag,
+                "version": item_ver,
                 "filename": norm_fw_name,
                 "size_bytes": prev["size_bytes"],
                 "size_mib": prev["size_mib"],
@@ -262,7 +295,7 @@ def main() -> int:
                 "status": "PASS",
             }
             if prev.get("factory_download_url"):
-                norm_factory_name = f"maowrt-{tag}-{slug}-squashfs-factory.bin"
+                norm_factory_name = f"maowrt-{item_ver}-{slug}-squashfs-factory.bin"
                 download_file(prev["factory_download_url"], dist_dir / norm_factory_name)
                 fac_sha = sha256_file(dist_dir / norm_factory_name)
                 fac_url = f"{dl_base}/{norm_factory_name}"

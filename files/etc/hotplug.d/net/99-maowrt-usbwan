@@ -34,6 +34,15 @@ is_assigned_elsewhere() {
 		done
 		idx=$((idx + 1))
 	done
+	# Bridge VLAN ports may be the only reference to a tagged member.
+	idx=0
+	while uci -q get "network.@bridge-vlan[$idx]" >/dev/null 2>&1; do
+		ports="$(uci -q get "network.@bridge-vlan[$idx].ports" 2>/dev/null)"
+		for tok in $ports; do
+			[ "${tok%%[:.]*}" = "$target" ] && return 0
+		done
+		idx=$((idx + 1))
+	done
 	# 2. Check all network interface sections except usbwan itself
 	for sec_name in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
 		[ "$sec_name" = "usbwan" ] && continue

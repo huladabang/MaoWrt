@@ -1234,10 +1234,10 @@ def main() -> int:
                         errors.append("SquashFS missing /etc/hotplug.d/net/99-maowrt-usbwan on usb_lite=true device!")
                     else:
                         usbwan_hp_txt = usbwan_hp_file.read_text(encoding="utf-8", errors="replace")
-                        if "is_assigned_elsewhere" not in usbwan_hp_txt:
-                            errors.append("SquashFS /etc/hotplug.d/net/99-maowrt-usbwan missing is_assigned_elsewhere() LAN/WAN hijack guard!")
+                        if "is_assigned_elsewhere" not in usbwan_hp_txt or "@bridge-vlan" not in usbwan_hp_txt:
+                            errors.append("SquashFS /etc/hotplug.d/net/99-maowrt-usbwan missing is_assigned_elsewhere() / @bridge-vlan LAN/WAN hijack guard!")
                         else:
-                            rootfs_checks.append("`99-maowrt-usbwan` (防抢占 LAN/WAN USB 网卡保护) ✅")
+                            rootfs_checks.append("`99-maowrt-usbwan` (防抢占 LAN/WAN/Bridge-VLAN USB 网卡保护) ✅")
                 if "kmod-ath11k" in pkgs and "kmod-qca-nss-drv" in pkgs:
                     ath11k_mod_file = ext_dir / "etc/modules.d/ath11k"
                     ath11k_mod_txt = ath11k_mod_file.read_text(encoding="utf-8", errors="replace") if ath11k_mod_file.is_file() else ""
@@ -1437,6 +1437,42 @@ def main() -> int:
                                 )
             except tarfile.ReadError:
                 pass
+
+    # 5c. On x86-64-efi combined-efi.img.gz, verify BOTH Primary AND Backup GPT headers, entry arrays & CRC32
+    if dev["slug"] == "x86-64-efi" and fw_file.name.endswith(".img.gz"):
+        import gzip
+        import struct
+        import zlib
+
+        raw_gpt_img = gzip.decompress(fw_file.read_bytes())
+        if len(raw_gpt_img) % 512 != 0:
+            errors.append(f"x86-64-efi raw disk size ({len(raw_gpt_img)}) is not 512-byte sector aligned!")
+        else:
+            tot_sec = len(raw_gpt_img) // 512
+            prim_ent = raw_gpt_img[1024:17408]
+            back_ent = raw_gpt_img[-33 * 512 : -512]
+            if prim_ent != back_ent:
+                errors.append("x86-64-efi Backup GPT partition array at LBA (sectors-33..sectors-2) is missing or mismatches Primary GPT!")
+            else:
+                gpt_ok = True
+                for here_lba, alt_lba, arr_lba, tag_lbl in [
+                    (1, tot_sec - 1, 2, "Primary"),
+                    (tot_sec - 1, 1, tot_sec - 33, "Backup"),
+                ]:
+                    ghdr = bytearray(raw_gpt_img[here_lba * 512 : here_lba * 512 + 92])
+                    exp_hcrc = struct.unpack_from("<I", ghdr, 16)[0]
+                    ghdr[16:20] = b"\x00\x00\x00\x00"
+                    if (
+                        ghdr[:8] != b"EFI PART"
+                        or struct.unpack_from("<QQ", ghdr, 24) != (here_lba, alt_lba)
+                        or struct.unpack_from("<Q", ghdr, 72)[0] != arr_lba
+                        or struct.unpack_from("<I", ghdr, 88)[0] != (zlib.crc32(prim_ent) & 0xFFFFFFFF)
+                        or (zlib.crc32(ghdr) & 0xFFFFFFFF) != exp_hcrc
+                    ):
+                        errors.append(f"x86-64-efi {tag_lbl} GPT header/CRC invalid at LBA {here_lba}!")
+                        gpt_ok = False
+                if gpt_ok:
+                    rootfs_checks.append("`主/备 GPT 表头与分区数组 CRC32 完整` ✅")
 
     # UBI / eMMC / Disk usable capacity estimation
     part_total_mib = float(dev["ubi_size_mib"])

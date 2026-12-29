@@ -18,12 +18,22 @@ fi
 
 if [ ! -f "$DIST_DIR/manifest.json" ] || ! grep -q "\"release_tag\": \"${TAG}\"" "$DIST_DIR/manifest.json"; then
   echo "[PACKAGE] Packaging local output/ into $DIST_DIR for tag $TAG..."
+  EXTRA_PKG_ARGS=()
+  if [ -n "${RELEASE_SLUGS:-}" ]; then
+    EXTRA_PKG_ARGS+=(--slugs "$RELEASE_SLUGS" --require-all)
+  elif [ -n "${MERGE_MANIFEST_URL:-}" ]; then
+    EXTRA_PKG_ARGS+=(--merge-from-manifest-url "$MERGE_MANIFEST_URL" --require-all)
+  elif [ "${REQUIRE_ALL_DEVICES:-0}" = "1" ]; then
+    EXTRA_PKG_ARGS+=(--require-all)
+  else
+    EXTRA_PKG_ARGS+=(--only-built --require-all)
+  fi
   python3 "$MAOWRT_ROOT/scripts/package_release.py" \
     --output-root "$MAOWRT_ROOT/output" \
     --dist-dir "$DIST_DIR" \
     --release-tag "$TAG" \
     --repo "$REPO" \
-    --require-all
+    "${EXTRA_PKG_ARGS[@]}"
 fi
 
 echo "[UPLOAD] Uploading companion Oray X1 Pro U-Boot / Migration firmware if present..."

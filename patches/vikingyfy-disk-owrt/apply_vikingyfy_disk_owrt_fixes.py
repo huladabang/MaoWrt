@@ -176,6 +176,87 @@ HARDENED_GET_IMAGE_DD = r'''get_image_dd() {
 }'''
 
 
+HARDENED_EXPORT_BOOTDEVICE = r'''export_bootdevice() {
+	local cmdline uuid blockdev disk bname uevent line class hits=0
+	local MAJOR MINOR DEVNAME DEVTYPE DISKSEQ PARTN
+	local rootpart="$(cmdline_get_var root)"
+
+	case "$rootpart" in
+		PARTUUID=[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9])
+			uuid="${rootpart#PARTUUID=}"
+			uuid="${uuid%-[a-fA-F0-9][a-fA-F0-9]}"
+			uuid="$(printf '%s' "$uuid" | tr 'A-F' 'a-f')"
+			for blockdev in $(find /dev -type b); do
+				bname="${blockdev##*/}"
+				case "$bname" in ram*|zram*|mtdblock*) continue ;; esac
+				if [ -r "/sys/class/block/${bname}/uevent" ] && grep -q '^DEVTYPE=partition$' "/sys/class/block/${bname}/uevent" 2>/dev/null; then
+					continue
+				fi
+				set -- $(dd if="$blockdev" bs=1 skip=440 count=4 2>/dev/null | hexdump -v -e '4/1 "%02x "')
+				if [ "$4$3$2$1" = "$uuid" ]; then
+					uevent="/sys/class/block/${bname}/uevent"
+					hits=$((hits + 1))
+				fi
+			done
+			if [ "$hits" -ne 1 ]; then
+				v "Expected one matching MBR boot disk for $rootpart, found $hits"
+				return 1
+			fi
+		;;
+		PARTUUID=????????-????-????-????-??????????0?/PARTNROFF=1 | \
+		PARTUUID=????????-????-????-????-??????????0?)
+			uuid="${rootpart#PARTUUID=}"
+			uuid="${uuid%/PARTNROFF=1}"
+			uuid="${uuid%0?}00"
+			uuid="$(printf '%s' "$uuid" | tr 'A-F' 'a-f')"
+			for disk in $(find /dev -type b); do
+				bname="${disk##*/}"
+				case "$bname" in ram*|zram*|mtdblock*) continue ;; esac
+				if [ -r "/sys/class/block/${bname}/uevent" ] && grep -q '^DEVTYPE=partition$' "/sys/class/block/${bname}/uevent" 2>/dev/null; then
+					continue
+				fi
+				set -- $(dd if="$disk" bs=1 skip=568 count=16 2>/dev/null | hexdump -v -e '8/1 "%02x "" "2/1 "%02x""-"6/1 "%02x"')
+				if [ "$4$3$2$1-$6$5-$8$7-$9" = "$uuid" ]; then
+					uevent="/sys/class/block/${bname}/uevent"
+					hits=$((hits + 1))
+				fi
+			done
+			if [ "$hits" -ne 1 ]; then
+				v "Expected one matching GPT boot disk for $rootpart, found $hits"
+				return 1
+			fi
+		;;
+		/dev/*)
+			uevent="/sys/class/block/${rootpart##*/}/../uevent"
+		;;
+		0x[a-f0-9][a-f0-9][a-f0-9] | 0x[a-f0-9][a-f0-9][a-f0-9][a-f0-9] | \
+		[a-f0-9][a-f0-9][a-f0-9] | [a-f0-9][a-f0-9][a-f0-9][a-f0-9])
+			rootpart=0x${rootpart#0x}
+			for class in /sys/class/block/*; do
+				[ -r "$class/uevent" ] || continue
+				MAJOR="" MINOR=""
+				while read line; do
+					export -n "$line"
+				done < "$class/uevent"
+				if [ -n "$MAJOR" ] && [ -n "$MINOR" ] && [ $((rootpart/256)) = $MAJOR -a $((rootpart%256)) = $MINOR ]; then
+					uevent="$class/../uevent"
+				fi
+			done
+		;;
+	esac
+
+	if [ -e "$uevent" ]; then
+		while read line; do
+			export -n "$line"
+		done < "$uevent"
+		export BOOTDEV_DISKSEQ=$DISKSEQ
+		return 0
+	fi
+
+	return 1
+}'''
+
+
 HARDENED_GET_PARTITIONS = r'''get_partitions() { # <device> <filename>
 	local disk="$1"
 	local filename="$2"
@@ -198,6 +279,12 @@ HARDENED_GET_PARTITIONS = r'''get_partitions() { # <device> <filename>
 
 	local part
 	if part_magic_efi "$disk"; then
+		local fmt
+		fmt="$(hexdump -v -n 16 -s 584 -e '16/1 "%02x"' "$disk" 2>/dev/null)"
+		if [ "$fmt" != "02000000000000008000000080000000" ]; then
+			v "Unsupported GPT header entry layout on $disk"
+			return 1
+		fi
 		#export_partdevice will fail when partition number is greater than 15, as
 		#the partition major device number is not equal to the disk major device number
 		for part in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -247,6 +334,50 @@ HARDENED_GET_PARTITIONS = r'''get_partitions() { # <device> <filename>
 
 
 HARDENED_LEGACY_SDCARD_SH = r'''# MAOWRT_HARDENED_LEGACY_SDCARD
+# Enforce unique boot disk selection, verify mounted root device consistency when available,
+# and reject non-standard GPT layouts or untracked partitions in high GPT slots 16..128.
+maowrt_check_disks() {
+	local diskdev disk fmt slots majmin maj min mseq line
+	export_bootdevice && export_partdevice diskdev 0 || return 1
+	disk="/dev/$diskdev"
+	if [ -r /proc/self/mountinfo ]; then
+		majmin="$(awk '$5 == "/rom" { print $3; exit } $5 == "/" { root=$3 } END { if (root) print root }' /proc/self/mountinfo 2>/dev/null)"
+		maj="${majmin%%:*}"
+		min="${majmin#*:}"
+		if [ -n "$maj" ] && [ "$maj" != "0" ] && [ -r "/sys/dev/block/${maj}:${min}/uevent" ]; then
+			mseq=""
+			while read line; do
+				case "$line" in
+					DISKSEQ=*) mseq="${line#DISKSEQ=}" ;;
+				esac
+			done < "/sys/dev/block/${maj}:${min}/uevent"
+			if [ -n "$mseq" ] && [ -n "$BOOTDEV_DISKSEQ" ] && [ "$mseq" != "$BOOTDEV_DISKSEQ" ]; then
+				v "Mounted root device (${maj}:${min}, diskseq=$mseq) mismatches selected boot disk ($disk, diskseq=$BOOTDEV_DISKSEQ)"
+				return 1
+			fi
+		fi
+	fi
+	if part_magic_efi "$disk"; then
+		fmt="$(hexdump -v -n 16 -s 584 -e '16/1 "%02x"' "$disk" 2>/dev/null)"
+		[ "$fmt" = "02000000000000008000000080000000" ] || {
+			v "Unsupported GPT entry layout on $disk"
+			return 1
+		}
+		slots="$(hexdump -v -s 2944 -n 14464 -e '128/1 "%02x" "\n"' "$disk" 2>/dev/null)" || return 1
+		printf '%s\n' "$slots" | awk '
+			length($0) != 256 { bad=1 }
+			substr($0, 1, 32) == "00000000000000000000000000000000" { next }
+			NR == 113 && substr($0, 1, 32) == "4861682149646f6e744e656564454649" { next }
+			{ bad=1 }
+			END { exit (NR != 113 || bad) }
+		' || {
+			v "Unreadable GPT or untracked partition in slots 16..128 on $disk"
+			return 1
+		}
+	fi
+	return 0
+}
+
 legacy_sdcard_get_partitions() { # <image> <diskdev>
 	rm -f /tmp/image.bs /tmp/partmap.image /tmp/partmap.bootdisk
 	# bs=512b reads up to 256 KiB, enough for an MBR or a GPT header and entries
@@ -311,6 +442,10 @@ legacy_sdcard_check_image() {
 	local file="$1"
 	local diskdev diff extra
 
+	maowrt_check_disks || {
+		v "Unable to validate unique upgrade boot disk"
+		return 1
+	}
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Unable to determine upgrade device"
 		return 1
@@ -404,6 +539,10 @@ legacy_sdcard_upgrade_mode() { # <image> <diskdev>
 legacy_sdcard_do_upgrade() {
 	local diskdev partdev mode
 
+	maowrt_check_disks || {
+		v "Unable to validate unique upgrade boot disk"
+		return 1
+	}
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Unable to determine upgrade device"
 		return 1
@@ -550,6 +689,10 @@ maowrt_rockchip_validate_target() {
 		rm -f "$meta_file"
 	fi
 
+	maowrt_check_disks || {
+		v "Rockchip upgrade: ambiguous or invalid boot disk"
+		return 1
+	}
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Rockchip upgrade: unable to locate active boot disk"
 		return 1
@@ -693,6 +836,10 @@ maowrt_x86_validate_efi_target() {
 		return 1
 	fi
 
+	maowrt_check_disks || {
+		v "x86_64 EFI upgrade: ambiguous boot disk or unsupported GPT layout"
+		return 1
+	}
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Unable to determine active boot disk"
 		return 1
@@ -868,11 +1015,12 @@ def main() -> int:
         p_stage2.write_text(HARDENED_DO_STAGE2, encoding="utf-8")
         p_stage2.chmod(0o755)
 
-    # 2. Harden common.sh (get_image_dd + get_partitions)
+    # 2. Harden common.sh (export_bootdevice + get_image_dd + get_partitions)
     p_common = Path("package/base-files/files/lib/upgrade/common.sh")
     if not p_common.is_file():
         raise RuntimeError("Missing package/base-files/files/lib/upgrade/common.sh")
     ctxt = p_common.read_text(encoding="utf-8")
+    ctxt = replace_shell_func(ctxt, "export_bootdevice", HARDENED_EXPORT_BOOTDEVICE)
     ctxt = replace_shell_func(ctxt, "get_image_dd", HARDENED_GET_IMAGE_DD)
     ctxt = replace_shell_func(ctxt, "get_partitions", HARDENED_GET_PARTITIONS)
     p_common.write_text(ctxt, encoding="utf-8")
@@ -906,12 +1054,34 @@ def main() -> int:
             )
             p_x86_net.write_text(ntxt, encoding="utf-8")
 
+    # 6. Patch target/linux/x86/image/Makefile so combined-efi builds repair & verify backup GPT before gzip compression
+    p_x86_img_mk = Path("target/linux/x86/image/Makefile")
+    if p_x86_img_mk.is_file():
+        import shutil
+
+        gpt_helper_src = Path(__file__).resolve().parent / "fix_x86_efi_backup_gpt.py"
+        gpt_helper_dst = p_x86_img_mk.parent / "fix_x86_efi_backup_gpt.py"
+        shutil.copyfile(gpt_helper_src, gpt_helper_dst)
+        gpt_helper_dst.chmod(0o755)
+        mk_txt = p_x86_img_mk.read_text(encoding="utf-8")
+        if "fix_x86_efi_backup_gpt.py" not in mk_txt:
+            anchor = '\t\t-r "hd0,$(if $(filter $(1),efi),gpt1,msdos1)" \\\n\t\t$@\nendef'
+            if anchor not in mk_txt:
+                raise RuntimeError("Unexpected Build/grub-install block in target/linux/x86/image/Makefile")
+            hook = (
+                '\t\t-r "hd0,$(if $(filter $(1),efi),gpt1,msdos1)" \\\n'
+                "\t\t$@\n"
+                '\t$(if $(filter $(1),efi),python3 $(CURDIR)/fix_x86_efi_backup_gpt.py "$@")\n'
+                "endef"
+            )
+            p_x86_img_mk.write_text(mk_txt.replace(anchor, hook, 1), encoding="utf-8")
+
     # Syntax-check all modified shell files with /bin/sh -n
     for sp in (p_stage2, p_common, p_sdcard, p_rk_plat, p_x86_plat, p_x86_net):
         if sp.is_file():
             subprocess.run(["/bin/sh", "-n", str(sp)], check=True)
 
-    print("[VIKINGYFY-DISK-OWRT] Hardened do_stage2, common.sh, legacy-sdcard.sh, rockchip & x86 platform.sh + multi-port x86 02_network.")
+    print("[VIKINGYFY-DISK-OWRT] Hardened do_stage2, common.sh, legacy-sdcard.sh, rockchip & x86 platform.sh + x86 backup-GPT hook + multi-port x86 02_network.")
     return 0
 
 

@@ -11,7 +11,7 @@
 
 ## 一、TF 卡写盘与系统内升级前只读核验
 
-1. **方式 A — MicroSD/TF 卡全新写盘**：核对 `SHA-256` 后用 BalenaEtcher 或 `dd` 写入高速 TF 卡（会清空该 TF 卡数据），断电插卡上电即可从 TF 卡优先引导启动。
+1. **方式 A — MicroSD/TF 卡全新写盘（注意 `dd` 前须先解压）**：核对 `SHA-256` 后用 BalenaEtcher（自动解压 `.img.gz`）或流式解压命令 `gunzip -c maowrt-*-nanopi-r6s-squashfs-sysupgrade.img.gz | dd of=/dev/<TF卡整盘设备> bs=4M conv=fsync` 写入高速 TF 卡（会清空该 TF 卡数据；**切勿将未解压的 `.img.gz` 直接 `dd` 到扇区 0**），断电插卡上电即可从 TF 卡优先引导启动。
 2. **方式 B — 已运行兼容 OpenWrt 系统的在线升级前只读核验**（出现 `STOP` 请立即停止）：
    ```sh
    printf 'board_name: '; cat /tmp/sysinfo/board_name 2>/dev/null || echo 'missing - STOP'
@@ -28,8 +28,9 @@
      printf '%-12s start=%-10s sectors=%s\n' "${b##*/}" "$(cat "$b/start" 2>/dev/null || echo -)" "$(cat "$b/size" 2>/dev/null || echo -)"
    done
    ```
-   - **必须全部满足**：`board_name` 与 `dt_compat` 均严格为 **`friendlyarm,nanopi-r6s`**，显示 `MTD check: OK`，当前活动启动盘存在 `p1`、`p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）。**双介质同签名防误写提示**：若内置 eMMC 与卡槽内的 TF 卡同时刷有默认签名（`PARTUUID=5452574f-02`）的 OpenWrt 镜像，在线升级内置 eMMC 前请先拔出闲置的 OpenWrt TF 卡，避免跨介质命中。
-   - 在 LuCI「系统 → 备份与升级」上传 `maowrt-*-nanopi-r6s-squashfs-sysupgrade.img.gz`；**首次跨固件迁移取消勾选「保留配置」**，严禁 `-F` 强刷。
+   - **必须全部满足**：`board_name` 与 `dt_compat` 均严格为 **`friendlyarm,nanopi-r6s`**，显示 `MTD check: OK`，当前活动启动盘存在 `p1`、`p2` 分区且容量 ≥ `1,228,800` 扇区（`600 MiB`）。
+   - **双盘同签名双向停止与扩容风险提示（上传前必读）**：① **无论计划升级内置 eMMC 还是 TF 卡，只要两个在线介质具有相同的磁盘签名/根分区标识（如默认 `PARTUUID=5452574f-02`），仅凭 `root=PARTUUID=...` 无法区分目标盘，必须立即停止并先移除闲置同签名介质**；② 首次从旧系统迁移由旧系统 `/sbin/sysupgrade` 执行写盘；③ 若曾直接拉伸 `p2` 分区，升级会走整盘重写还原为 `512 MiB`（若同时存在 `p3` 则返回 `74` 拒绝覆盖，扩容建议保持 `p1/p2` 原始大小建独立 `p3` 并提前离线备份数据）。
+   - 在 LuCI「系统 → 备份与升级」直接上传原始 `.img.gz` 文件 `maowrt-*-nanopi-r6s-squashfs-sysupgrade.img.gz`（在线升级无需解压）；**首次跨固件迁移取消勾选「保留配置」**，严禁 `-F` 强刷。
 
 ## 二、受控环境首次初始化与默认网口
 
