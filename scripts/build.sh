@@ -237,6 +237,11 @@ if [ "$DEV_SOURCE_GROUP" = "vikingyfy-mtk-owrt" ] && [ -d target/linux/mediatek 
   python3 "$MAOWRT_ROOT/patches/vikingyfy-mtk-owrt/apply_vikingyfy_mtk_owrt_fixes.py"
 fi
 
+# On VIKINGYFY Disk/SD/eMMC OpenWrt 2026 (x86/64 UEFI & rockchip/armv8), harden disk writers, partition checks, & dual-stage Fail-Closed guards
+if { [ "$DEV_SOURCE_GROUP" = "vikingyfy-x86-owrt" ] || [ "$DEV_SOURCE_GROUP" = "vikingyfy-rockchip-owrt" ]; } && [ -f package/base-files/files/lib/upgrade/legacy-sdcard.sh ]; then
+  python3 "$MAOWRT_ROOT/patches/vikingyfy-disk-owrt/apply_vikingyfy_disk_owrt_fixes.py"
+fi
+
 # On VIKINGYFY Qualcomm IPQ50xx OpenWrt 2026 (owrt), enforce strict board_name isolation & dual-stage Fail-Closed layout guards
 if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommax-owrt" ] && [ -d target/linux/qualcommax/ipq50xx ]; then
   python3 "$MAOWRT_ROOT/patches/vikingyfy-qualcommax-owrt/apply_vikingyfy_qualcommax_owrt_fixes.py"
@@ -582,6 +587,15 @@ if [ "$DEV_SOURCE_GROUP" = "vikingyfy-mtk-owrt" ]; then
     fi
   fi
 fi
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-x86-owrt" ]; then
+  REQUIRED_PKGS+=(firewall4 kmod-nft-offload fullconenat-sonic autocore ethtool kmod-fs-vfat kmod-fs-f2fs mkf2fs f2fsck e2fsprogs partx-utils losetup grub2-bios-setup grub2-efi intel-microcode amd64-microcode qemu-ga kmod-igc kmod-ixgbe kmod-i40e kmod-mlx4-core kmod-mlx5-core kmod-atlantic kmod-r8125 kmod-r8126 kmod-r8168)
+fi
+if [ "$DEV_SOURCE_GROUP" = "vikingyfy-rockchip-owrt" ]; then
+  REQUIRED_PKGS+=(firewall4 kmod-nft-offload fullconenat-sonic autocore uboot-envtools kmod-fs-ext4 kmod-fs-f2fs mkf2fs f2fsck e2fsprogs partx-utils losetup)
+  if [[ "${DEV_WIFI:-}" != 无\ Wi-Fi* ]]; then
+    REQUIRED_PKGS+=(kmod-rtw88-8822ce rtl8822ce-firmware wpad-openssl wifi-scripts iwinfo)
+  fi
+fi
 if [ "${DEV_STORAGE_TYPE:-nand}" = "emmc" ]; then
   REQUIRED_PKGS+=(kmod-fs-f2fs mkf2fs f2fsck)
   if [ "$DEV_TARGET" = "mediatek" ]; then
@@ -639,6 +653,7 @@ fi
 [ -d "$SRC_DIR/package/mtk/applications/mtwifi-cfg" ] && make "package/mtk/applications/mtwifi-cfg/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/network/config/wifi-scripts" ] && make "package/network/config/wifi-scripts/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/emortal/autocore" ] && make "package/emortal/autocore/clean" >/dev/null 2>&1 || true
+[ -d "$SRC_DIR/package/viking/autocore" ] && make "package/viking/autocore/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/base-files" ] && make "package/base-files/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/utils/fitblk" ] && make "package/utils/fitblk/clean" >/dev/null 2>&1 || true
 [ -d "$SRC_DIR/package/boot/uboot-envtools" ] && make "package/boot/uboot-envtools/clean" >/dev/null 2>&1 || true
@@ -647,6 +662,7 @@ rm -rf "$SRC_DIR"/staging_dir/packages/* "$SRC_DIR"/staging_dir/target-*/pkginfo
 
 echo "[6/7] Compiling MaoWrt for ${DEV_NAME} with $(nproc) threads..."
 export CCACHE_DIR
+[ -d /usr/x86_64-linux-gnu ] && export QEMU_LD_PREFIX="/usr/x86_64-linux-gnu"
 export PATH="$SRC_DIR/staging_dir/hostpkg/bin:$SRC_DIR/staging_dir/host/bin:$PATH"
 if ! make -j"$(nproc)" < /dev/null; then
   echo "[RETRY] Multi-threaded compile hit an error; retrying single-threaded with V=s..."
@@ -664,16 +680,27 @@ for meta_f in profiles.json version.buildinfo; do
   [ -f "$BIN_DIR/$meta_f" ] && cp -f "$BIN_DIR/$meta_f" "$OUT_DIR/$meta_f"
 done
 
-# Copy & rename sysupgrade / factory / initramfs / manifest so zero "immortalwrt-*" filenames remain
-SYSUPG_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.bin" -o -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.itb" \) | sort | head -n1 || true)"
+# Copy & rename sysupgrade / combined-efi / factory / initramfs / manifest so zero "immortalwrt-*" filenames remain
+SYSUPG_RAW="$(find "$BIN_DIR" -maxdepth 1 -type f \( \
+  -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.bin" \
+  -o -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.itb" \
+  -o -name "*${DEV_DEVICE_PROFILE}-squashfs-sysupgrade.img.gz" \
+  -o -name "*${DEV_DEVICE_PROFILE}-squashfs-combined-efi.img.gz" \
+\) | sort | head -n1 || true)"
 if [ -z "$SYSUPG_RAW" ]; then
   echo "[FATAL] Expected sysupgrade image for ${DEV_DEVICE_PROFILE} not found in ${BIN_DIR}!" >&2
   ls -la "$BIN_DIR" >&2 || true
   exit 1
 fi
-SYSUPG_EXT=".bin"
-[[ "$SYSUPG_RAW" == *.itb ]] && SYSUPG_EXT=".itb"
-cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade${SYSUPG_EXT}"
+if [[ "$SYSUPG_RAW" == *-squashfs-combined-efi.img.gz ]]; then
+  cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-combined-efi.img.gz"
+elif [[ "$SYSUPG_RAW" == *.img.gz ]]; then
+  cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade.img.gz"
+elif [[ "$SYSUPG_RAW" == *.itb ]]; then
+  cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade.itb"
+else
+  cp -f "$SYSUPG_RAW" "$OUT_DIR/maowrt-${MAOWRT_VER}-${DEV_SLUG}-squashfs-sysupgrade.bin"
+fi
 
 # MaoWrt single-firmware packaging policy: only keep extra factory/initramfs/bootloader artifacts when KEEP_EXTRA_IMAGES=1
 if [ "${KEEP_EXTRA_IMAGES:-0}" = "1" ]; then
@@ -715,7 +742,7 @@ ROOTFS_SQFS=""
 KERNEL_BIN=""
 if [ -n "$KDIR" ]; then
   ROOTFS_SQFS="$(find "$KDIR" -maxdepth 2 -name "root.squashfs*" | sort | head -n1 || true)"
-  KERNEL_BIN="$(find "$KDIR" -maxdepth 1 \( -name "*${DEV_DEVICE_PROFILE}*-kernel.bin" -o -name "*${DEV_DEVICE_PROFILE}*-uImage.itb" \) ! -name "*initramfs*" | sort | head -n1 || true)"
+  KERNEL_BIN="$(find "$KDIR" -maxdepth 1 \( -name "*${DEV_DEVICE_PROFILE}*-kernel.bin" -o -name "*${DEV_DEVICE_PROFILE}*-uImage.itb" -o -name "bzImage" \) ! -name "*initramfs*" | sort | head -n1 || true)"
 fi
 
 python3 "$MAOWRT_ROOT/scripts/verify_build.py" \

@@ -535,6 +535,8 @@ def main() -> int:
     out_dir = Path(args.output_dir)
     sysupgrade_files = sorted(out_dir.glob("maowrt-*-squashfs-sysupgrade.*"))
     if not sysupgrade_files:
+        sysupgrade_files = sorted(out_dir.glob("maowrt-*-squashfs-combined-efi.img.gz"))
+    if not sysupgrade_files:
         sysupgrade_files = sorted(out_dir.glob(dev["sysupgrade_glob"]))
     if not sysupgrade_files:
         print(f"[ERROR] Missing maowrt-* sysupgrade image in {out_dir}", file=sys.stderr)
@@ -565,7 +567,12 @@ def main() -> int:
         errors.append(f"Compliance redline violated! Banned packages found: {', '.join(banned_hits)}")
 
     # 2. Check required common packages & ip-full vs ip-tiny conflict
-    missing_common = [p for p in REQUIRED_COMMON if p not in pkgs]
+    is_disk_target = dev.get("target") in ("x86", "rockchip") or dev.get("storage_type") in ("disk", "sd-emmc")
+    missing_common = [
+        p
+        for p in REQUIRED_COMMON
+        if p not in pkgs and not (is_disk_target and p == "kmod-mtd-rw")
+    ]
     if missing_common:
         errors.append(f"Missing required common packages: {', '.join(missing_common)}")
     if "ip-tiny" in pkgs:
@@ -582,7 +589,7 @@ def main() -> int:
             warnings.append(f"Non-USB model includes USB packages: {', '.join(unexpected_usb)}")
 
     is_emmc = dev.get("storage_type", "nand") == "emmc"
-    allow_e2fsprogs = is_emmc and dev.get("target") in ("qualcommax", "qualcommbe")
+    allow_e2fsprogs = is_disk_target or (is_emmc and dev.get("target") in ("qualcommax", "qualcommbe"))
     allow_cellular_wwan = dev["slug"] in ("glinet-x3000", "glinet-xe3000")
     usb_bloat_hits = [
         p
@@ -976,6 +983,93 @@ def main() -> int:
             for dead_wifi in ("kmod-mt7915e", "wpad-openssl", "wpad-basic-mbedtls", "wifi-scripts"):
                 if dead_wifi in pkgs:
                     errors.append(f"Wired-only router {dev['slug']} includes unneeded wireless package: {dead_wifi}!")
+    elif dev["source_group"] == "vikingyfy-x86-owrt":
+        req_x86 = [
+            "firewall4",
+            "kmod-nft-offload",
+            "fullconenat-sonic",
+            "autocore",
+            "ethtool",
+            "kmod-fs-vfat",
+            "kmod-fs-f2fs",
+            "mkf2fs",
+            "f2fsck",
+            "e2fsprogs",
+            "partx-utils",
+            "losetup",
+            "grub2-bios-setup",
+            "grub2-efi",
+            "intel-microcode",
+            "amd64-microcode",
+            "qemu-ga",
+            "kmod-igc",
+            "kmod-igb",
+            "kmod-e1000e",
+            "kmod-ixgbe",
+            "kmod-i40e",
+            "kmod-ice",
+            "kmod-mlx4-core",
+            "kmod-mlx5-core",
+            "kmod-atlantic",
+            "kmod-r8125",
+            "kmod-r8126",
+            "kmod-r8168",
+            "kmod-usb-net-rtl8152-vendor",
+            "kmod-usb-net-aqc111",
+            "kmod-usb-net-asix-ax88179",
+        ]
+        for p in req_x86:
+            if p not in pkgs:
+                errors.append(f"Missing x86_64 UEFI / NIC / Virtualization package: {p}")
+        for dead_wifi in ("wpad-openssl", "wpad-basic-mbedtls", "wifi-scripts", "bridger"):
+            if dead_wifi in pkgs:
+                errors.append(f"x86_64 wired soft-router includes unneeded package: {dead_wifi}!")
+    elif dev["source_group"] == "vikingyfy-rockchip-owrt":
+        is_no_wifi_rk = str(dev.get("wifi", "")).startswith("无 Wi-Fi")
+        req_rk = [
+            "firewall4",
+            "kmod-nft-offload",
+            "fullconenat-sonic",
+            "autocore",
+            "uboot-envtools",
+            "kmod-fs-ext4",
+            "kmod-fs-f2fs",
+            "mkf2fs",
+            "f2fsck",
+            "e2fsprogs",
+            "partx-utils",
+            "losetup",
+        ]
+        rk_board_pkgs = {
+            "nanopi-r2s": ["kmod-usb-net-rtl8152"],
+            "nanopi-r4s": ["kmod-r8169"],
+            "nanopi-r4se": ["kmod-r8169"],
+            "nanopi-r5s": ["kmod-r8125", "kmod-nvme", "kmod-button-hotplug", "kmod-input-adc-keys"],
+            "nanopi-r5c": [
+                "kmod-r8125",
+                "kmod-button-hotplug",
+                "kmod-input-adc-keys",
+                "kmod-rtw88-8822ce",
+                "rtl8822ce-firmware",
+                "wpad-openssl",
+                "wifi-scripts",
+                "iwinfo",
+            ],
+            "nanopi-r6s": ["kmod-r8125", "kmod-button-hotplug", "kmod-input-adc-keys"],
+            "nanopi-r6c": ["kmod-r8125", "kmod-nvme", "kmod-button-hotplug", "kmod-input-adc-keys"],
+            "fastrhino-r66s": ["kmod-r8125"],
+            "fastrhino-r68s": ["kmod-r8125"],
+        }
+        req_rk.extend(rk_board_pkgs.get(dev["slug"], []))
+        for p in req_rk:
+            if p not in pkgs:
+                errors.append(f"Missing Rockchip ARMv8 / NIC / storage package: {p}")
+        if "bridger" in pkgs:
+            errors.append(f"Rockchip soft-router {dev['slug']} must not include MediaTek PPE bridger!")
+        if is_no_wifi_rk:
+            for dead_wifi in ("wpad-openssl", "wpad-basic-mbedtls", "wifi-scripts"):
+                if dead_wifi in pkgs:
+                    errors.append(f"Wired-only Rockchip router {dev['slug']} includes unneeded wireless package: {dead_wifi}!")
     elif dev["source_group"] == "vikingyfy-airoha-pon":
         npu_pkg = "airoha-an7583-npu-firmware" if dev.get("subtarget") == "an7583" else "airoha-en7581-npu-firmware"
         req_pon = [
@@ -1068,7 +1162,7 @@ def main() -> int:
             # Verify default Wi-Fi SSIDs (for wireless routers) OR PON/NPU RootFS files (for optical modems)
             wifi_script_rel = (
                 "lib/wifi/mac80211.uc"
-                if dev["source_group"] in ("immortalwrt-master", "vikingyfy-qualcommax", "vikingyfy-qualcommbe", "vikingyfy-qualcommax-owrt", "vikingyfy-mtk-owrt")
+                if dev["source_group"] in ("immortalwrt-master", "vikingyfy-qualcommax", "vikingyfy-qualcommbe", "vikingyfy-qualcommax-owrt", "vikingyfy-mtk-owrt", "vikingyfy-rockchip-owrt")
                 else "lib/wifi/mtwifi.sh"
             )
             with tempfile.TemporaryDirectory() as td:
@@ -1235,6 +1329,16 @@ def main() -> int:
         "linksys-mx4200-v2": ["linksys,mx4200v2"],
         "linksys-mx5300": ["linksys,mx5300"],
         "xiaomi-ax1800": ["xiaomi,ax1800"],
+        "x86-64-efi": [],
+        "nanopi-r2s": ["friendlyarm,nanopi-r2s"],
+        "nanopi-r4s": ["friendlyarm,nanopi-r4s"],
+        "nanopi-r4se": ["friendlyarm,nanopi-r4se"],
+        "nanopi-r5s": ["friendlyarm,nanopi-r5s"],
+        "nanopi-r5c": ["friendlyarm,nanopi-r5c"],
+        "nanopi-r6s": ["friendlyarm,nanopi-r6s"],
+        "nanopi-r6c": ["friendlyarm,nanopi-r6c"],
+        "fastrhino-r66s": ["lunzn,fastrhino-r66s"],
+        "fastrhino-r68s": ["lunzn,fastrhino-r68s"],
     }
     if dev["slug"] in strict_supported_map and supported_devices != strict_supported_map[dev["slug"]]:
         errors.append(
@@ -1315,9 +1419,14 @@ def main() -> int:
             except tarfile.ReadError:
                 pass
 
-    # UBI / eMMC usable capacity estimation
+    # UBI / eMMC / Disk usable capacity estimation
     part_total_mib = float(dev["ubi_size_mib"])
-    if is_emmc:
+    if is_disk_target:
+        part_usable_mib = part_total_mib * 0.98
+        occupied_in_ubi_mib = rootfs_mib if rootfs_mib > 0 else fw_mib
+        part_label = "磁盘 RootFS 分区默认容量"
+        part_desc = "SquashFS + F2FS 自动挂载剩余空间（默认 512 MiB 分区，支持按需扩容）"
+    elif is_emmc:
         part_usable_mib = part_total_mib * 0.98
         occupied_in_ubi_mib = rootfs_mib if rootfs_mib > 0 else fw_mib
         part_label = "eMMC rootfs 分区容量"

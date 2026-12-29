@@ -97,9 +97,13 @@ if [ "$IS_FRESH_INSTALL" = "1" ]; then
 				[ "$found_mt7996e" = "1" ] || echo "mt7996e wed_enable=Y" > /etc/modules.d/mt7996e
 			fi
 		else
-			# Mainline DSA / non-PPE / non-NSS builds (e.g. IPQ50xx): enable fw4 software flowtable only
+			# Mainline DSA / non-PPE / non-NSS builds (e.g. IPQ50xx, x86_64, Rockchip): enable fw4 software flowtable + multi-core packet steering
 			uci -q set firewall.@defaults[0].flow_offloading='1'
 			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+			if uci -q get network.globals >/dev/null 2>&1; then
+				uci -q set network.globals.packet_steering='1'
+				uci -q commit network
+			fi
 		fi
 		uci -q commit firewall
 	fi
