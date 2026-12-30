@@ -162,6 +162,12 @@ else
   rm -rf /tmp/maofan-pkgs
 fi
 
+# Persist avahi ac_cv_header_sys_capability_h=no in CONFIGURE_ARGS so autoconf 2.72 `config.status --recheck`
+# cannot drop it from CONFIGURE_VARS and opportunistically link undeclared libcap.so.2 into avahi-daemon
+if [ -f feeds/packages/libs/avahi/Makefile ] && ! grep -q 'CONFIGURE_ARGS += ac_cv_header_sys_capability_h=no' feeds/packages/libs/avahi/Makefile; then
+  sed -i '/CONFIGURE_VARS+=/i CONFIGURE_ARGS += ac_cv_header_sys_capability_h=no' feeds/packages/libs/avahi/Makefile || true
+fi
+
 # Ensure Tokisaki-Galaxy/luci-app-tailscale-community is integrated without colliding with upstream feeds
 if [ -d feeds/luci/applications/luci-app-tailscale-community ]; then
   echo "[FEEDS] Using upstream feeds/luci/applications/luci-app-tailscale-community..."
@@ -343,51 +349,13 @@ if [ -f package/mtk/applications/mtwifi-cfg/files/mtwifi.sh ]; then
     -e 's/OpenWrt-5G/MaoWrt-5G/g' \
     package/mtk/applications/mtwifi-cfg/files/mtwifi.sh
 fi
-# On VIKINGYFY qualcommbe (ipq95xx / ipq53xx), auto-detect active UBI MTD slot (rootfs vs rootfs_1)
-# so in-system LuCI sysupgrade works on BOTH dual-slot NAND and expanded single-slot U-Boot,
-# and align GL-BE6500 sysupgrade-tar BOARD_NAME with its DTB compatible[0] ('gl.inet,gl-be6500')
+# On VIKINGYFY qualcommbe (ipq95xx / ipq53xx):
+# - Decouple JDCloud RE-CS-06 (BE6500 赵云) & RE-CS-08 QCA8386 ports from GPT 'factory' nvmem-cells -EPROBE_DEFER
+#   and provide 4-tier user-space MAC fallback + config-preserving sysupgrade MAC backfill;
+# - Auto-detect active UBI MTD slot (rootfs vs rootfs_1) on dual-slot NAND boards, align GL-BE6500 BOARD_NAME,
+#   and enforce Fail-Closed eMMC upgrade & Stage-2 checks.
 if [ "$DEV_SOURCE_GROUP" = "vikingyfy-qualcommbe" ]; then
-  python3 - <<'PY'
-from pathlib import Path
-
-ipq53_mk = Path("target/linux/qualcommbe/image/ipq53xx.mk")
-if ipq53_mk.is_file():
-    mk_txt = ipq53_mk.read_text(encoding="utf-8")
-    target_gl = "\tDEVICE_MODEL := GL-BE6500\n"
-    if target_gl in mk_txt and "BOARD_NAME := gl.inet_gl-be6500" not in mk_txt:
-        ipq53_mk.write_text(
-            mk_txt.replace(target_gl, target_gl + "\tBOARD_NAME := gl.inet_gl-be6500\n", 1),
-            encoding="utf-8",
-        )
-
-slot_detect = (
-    "\t\tif [ -e /sys/class/ubi/ubi0/mtd_num ]; then\n"
-    "\t\t\tactive_mtd=\"$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null)\"\n"
-    "\t\t\tactive_name=\"$(cat /sys/class/mtd/mtd${active_mtd}/name 2>/dev/null)\"\n"
-    "\t\t\tcase \"$active_name\" in\n"
-    "\t\t\t\trootfs|rootfs_1) CI_UBIPART=\"$active_name\" ;;\n"
-    "\t\t\tesac\n"
-    "\t\tfi\n"
-)
-
-for rel, old_blk, head in [
-    (
-        "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh",
-        "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;",
-        "\txiaomi,be10000|\\\n\txiaomi,be10000-es)\n",
-    ),
-    (
-        "target/linux/qualcommbe/ipq53xx/base-files/lib/upgrade/platform.sh",
-        "\txiaomi,be6500|\\\n\txiaomi,be3600-pro-wired-*)\n\t\tnand_do_upgrade \"$1\"\n\t\t;;",
-        "\txiaomi,be6500|\\\n\txiaomi,be3600-pro-wired-*)\n",
-    ),
-]:
-    p = Path(rel)
-    if p.is_file():
-        txt = p.read_text(encoding="utf-8")
-        if "active_mtd=" not in txt and old_blk in txt:
-            p.write_text(txt.replace(old_blk, head + slot_detect + "\t\tnand_do_upgrade \"$1\"\n\t\t;;"), encoding="utf-8")
-PY
+  python3 "$MAOWRT_ROOT/patches/vikingyfy-qualcommbe/apply_vikingyfy_qualcommbe_fixes.py"
 fi
 
 # 2) Mainline mac80211 wifi-scripts (immortalwrt/master & VIKINGYFY qualcommax/qualcommbe)

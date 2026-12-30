@@ -1190,6 +1190,9 @@ def main() -> int:
                     "lib/upgrade/common.sh",
                     "lib/upgrade/platform.sh",
                     "lib/upgrade/nand.sh",
+                    "lib/upgrade/emmc.sh",
+                    "etc/board.d/02_network",
+                    "etc/uci-defaults/13_fix-jdcloud-qca8386-mac",
                 ]
                 if not is_wireless_free:
                     extract_paths.insert(0, wifi_script_rel)
@@ -1224,7 +1227,7 @@ def main() -> int:
                 sb_errs, sb_checks = verify_restore_and_offload_sandbox(ext_dir, sq_list)
                 errors.extend(sb_errs)
                 rootfs_checks.extend(sb_checks)
-                if is_disk_target:
+                if is_disk_target or dev["slug"] == "jdcloud-be6500":
                     stage2_p = ext_dir / "lib/upgrade/stage2"
                     u_common_p = ext_dir / "lib/upgrade/common.sh"
                     u_plat_p = ext_dir / "lib/upgrade/platform.sh"
@@ -1250,6 +1253,8 @@ def main() -> int:
                             req_bins.add("tr")
                         if "maowrt_rockchip_validate_target" in up_txt and "dt_compat=" in up_txt:
                             req_bins.update(("tr", "head"))
+                        if "maowrt_ipq53xx_validate_jdcloud_emmc" in up_txt:
+                            req_bins.update(("tr", "head", "losetup"))
                         missing_ramfs = sorted(req_bins - avail_bins)
                         absent_rootfs = sorted(
                             b
@@ -1278,6 +1283,66 @@ def main() -> int:
                             errors.append("SquashFS /etc/hotplug.d/net/99-maowrt-usbwan missing is_assigned_elsewhere() / @bridge-vlan LAN/WAN hijack guard!")
                         else:
                             rootfs_checks.append("`99-maowrt-usbwan` (防抢占 LAN/WAN/Bridge-VLAN USB 网卡保护) ✅")
+                if dev["slug"] == "jdcloud-be6500":
+                    b_net_p = ext_dir / "etc/board.d/02_network"
+                    ud_mac_p = ext_dir / "etc/uci-defaults/13_fix-jdcloud-qca8386-mac"
+                    emmc_p = ext_dir / "lib/upgrade/emmc.sh"
+                    plat_p = ext_dir / "lib/upgrade/platform.sh"
+                    if not (b_net_p.is_file() and ud_mac_p.is_file() and emmc_p.is_file() and plat_p.is_file()):
+                        errors.append("SquashFS missing JDCloud BE6500 MAC fallback or eMMC upgrade scripts!")
+                    else:
+                        b_net_txt = b_net_p.read_text(encoding="utf-8", errors="replace")
+                        ud_mac_txt = ud_mac_p.read_text(encoding="utf-8", errors="replace")
+                        emmc_txt = emmc_p.read_text(encoding="utf-8", errors="replace")
+                        plat_txt = plat_p.read_text(encoding="utf-8", errors="replace")
+                        if "maowrt_jdcloud_get_macs" not in b_net_txt or "maowrt_jdcloud_get_macs" not in ud_mac_txt:
+                            errors.append("JDCloud BE6500 02_network or 13_fix-jdcloud-qca8386-mac missing 4-tier MAC fallback!")
+                        elif "MAOWRT_HARDENED_EMMC_WRITERS" not in emmc_txt or "maowrt_ipq53xx_validate_jdcloud_emmc" not in plat_txt:
+                            errors.append("JDCloud BE6500 emmc.sh / platform.sh missing Fail-Closed eMMC validation!")
+                        else:
+                            rootfs_checks.append("`JDCloud QCA8386 无 factory 分区 4 级 MAC 回退 + 保留配置补齐` ✅")
+                    # Inspect embedded FIT DTB in sysupgrade.bin to guarantee switch@10 ports have zero nvmem-cells
+                    sysupg_file = sysupgrade_files[0] if sysupgrade_files else None
+                    if sysupg_file and sysupg_file.is_file() and shutil.which("dtc"):
+                        import tarfile as _tf
+
+                        dtb_checked = False
+                        with _tf.open(sysupg_file, "r:*") as tf:
+                            km = next((m for m in tf.getmembers() if m.name.endswith("/kernel")), None)
+                            if km:
+                                kdata = tf.extractfile(km).read()
+                                idx = 0
+                                while True:
+                                    pos = kdata.find(b"\xd0\x0d\xfe\xed", idx)
+                                    if pos < 0:
+                                        break
+                                    sz = int.from_bytes(kdata[pos + 4 : pos + 8], "big")
+                                    if 4096 <= sz <= len(kdata) - pos:
+                                        chunk = kdata[pos : pos + sz]
+                                        if b"jdcloud,re-cs-06" in chunk and b"switch@10" in chunk and b"images" not in chunk[:512]:
+                                            dtb_tmp = Path(td) / "recs06.dtb"
+                                            dtb_tmp.write_bytes(chunk)
+                                            dts_proc = subprocess.run(
+                                                ["dtc", "-I", "dtb", "-O", "dts", str(dtb_tmp)],
+                                                capture_output=True,
+                                                text=True,
+                                                check=False,
+                                            )
+                                            if dts_proc.returncode == 0:
+                                                m_sw = re.search(r"switch@10\s*\{(.*?)\n\t\t\};\n\t\};", dts_proc.stdout, re.S)
+                                                if not m_sw:
+                                                    errors.append("Failed to locate switch@10 node in embedded DTB!")
+                                                elif "nvmem-cells" in m_sw.group(1):
+                                                    errors.append(
+                                                        "Embedded DTB switch@10 ports still contain nvmem-cells (will trigger -EPROBE_DEFER on QWRT GPT without factory partition)!"
+                                                    )
+                                                else:
+                                                    dtb_checked = True
+                                                    rootfs_checks.append("`DTB switch@10 零 nvmem-cells 硬阻塞` ✅")
+                                            break
+                                    idx = pos + 4
+                        if not dtb_checked and not any("switch@10" in e for e in errors):
+                            errors.append("Could not verify embedded DTB switch@10 node in JDCloud BE6500 kernel FIT!")
                 if "kmod-ath11k" in pkgs and "kmod-qca-nss-drv" in pkgs:
                     ath11k_mod_file = ext_dir / "etc/modules.d/ath11k"
                     ath11k_mod_txt = ath11k_mod_file.read_text(encoding="utf-8", errors="replace") if ath11k_mod_file.is_file() else ""
